@@ -1,22 +1,27 @@
 import { EventEmitter } from "node:events";
 
+
+
 /**
- * Transport-Agnostic Gateway Core.
- * Shared by both Streamable HTTP Gateway and Stdio Shim so tool routing, permission checks,
- * schema validation, and `notifications/tools/list_changed` broadcasts are 100% unified.
+ * Transport-Agnostic Gateway Core (v0.0.4).
+ * Integrates ContextProfileRouter for per-workspace/per-client tool filtering
+ * and forwards caller context to PolicyGuard & Flight Recorder.
  */
 export class GatewayCore extends EventEmitter {
+
 
 
 
   constructor(
     registry,
     aggregator,
-    metaTools) {
+    metaTools,
+    profileRouter) {
     super();
     this.registry = registry;
     this.aggregator = aggregator;
     this.metaTools = metaTools;
+    this.profileRouter = profileRouter;
 
     this.registry.on("toolsChanged", () => {
       const notification = {
@@ -29,9 +34,10 @@ export class GatewayCore extends EventEmitter {
   }
 
   async handleJsonRpcRequest(
-    req) {
+    req,
+    context = {}
+  ) {
     if (req.id === undefined || req.id === null) {
-      // Notification from client (e.g., notifications/initialized)
       return null;
     }
 
@@ -50,7 +56,7 @@ export class GatewayCore extends EventEmitter {
               },
               serverInfo: {
                 name: "mcp-workbench-gateway",
-                version: "0.0.1",
+                version: "0.0.4",
               },
             },
           };
@@ -66,13 +72,18 @@ export class GatewayCore extends EventEmitter {
 
         case "tools/list": {
           const metaDefs = this.metaTools.getMetaToolDefinitions();
-          const dynamicTopLevel = this.registry.getTopLevelExposedTools().map(
-            (t) => ({
-              name: t.exposedName,
-              description: `[Server: ${t.serverId} | ID: ${t.toolId}] ${t.description}`,
-              inputSchema: t.inputSchema,
-            })
-          );
+          const filteredRecords = this.profileRouter
+            ? this.profileRouter.filterToolsForContext(
+                context.callerCwd ?? undefined,
+                context.callerClientName ?? undefined
+              ).tools
+            : this.registry.getTopLevelExposedTools();
+
+          const dynamicTopLevel = filteredRecords.map((t) => ({
+            name: t.exposedName,
+            description: `[Server: ${t.serverId} | ID: ${t.toolId}] ${t.description}`,
+            inputSchema: t.inputSchema,
+          }));
 
           return {
             jsonrpc: "2.0",
@@ -91,7 +102,10 @@ export class GatewayCore extends EventEmitter {
           if (this.metaTools.isMetaTool(toolName)) {
             const result = await this.metaTools.executeMetaTool(
               toolName,
-              toolArgs
+              toolArgs,
+              context.callerPpid ?? null,
+              context.callerCwd ?? null,
+              context.callerClientName ?? null
             );
             return {
               jsonrpc: "2.0",
@@ -107,14 +121,17 @@ export class GatewayCore extends EventEmitter {
               id: req.id,
               error: {
                 code: -32602,
-                message: `Tool '${toolName}' is not in top-level registry. Use 'studio.tool.search' and 'studio.tool.invoke' if it is a cold or newly added tool.`,
+                message: `Tool '${toolName}' is not in top-level registry. Use 'studio__tool__search' and 'studio__tool__invoke' if it is a cold or newly added tool.`,
               },
             };
           }
 
           const callResult = await this.aggregator.invokeDownstreamTool(
             record,
-            toolArgs
+            toolArgs,
+            context.callerPpid ?? null,
+            context.callerCwd ?? null,
+            context.callerClientName ?? null
           );
           return {
             jsonrpc: "2.0",

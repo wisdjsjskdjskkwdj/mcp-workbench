@@ -238,7 +238,7 @@ export class ClientAutoBinder {
         installBase,
         adapter.portableConfigRelPath
       );
-      if (fs.existsSync(portableCandidate)) {
+      if (fs.existsSync(portableCandidate) || fs.existsSync(installBase)) {
         return {
           installPath: installBase,
           configPath: portableCandidate,
@@ -270,23 +270,12 @@ export class ClientAutoBinder {
 
       // Check if process is currently running (used for both L3 discovery and write-back safety check)
       for (const proc of runningProcs) {
-        if (proc.pid === process.pid) continue;
-
-        // Check if the process executable or main script matches adapter keywords
-        const isNode = proc.command.toLowerCase().startsWith("node");
-        let targetSubject = proc.command;
-        if (isNode) {
-          const scriptMatch = proc.args.match(/(\S+\.(?:js|mjs|cjs|ts))/i);
-          targetSubject = scriptMatch ? path.basename(scriptMatch[1]) : proc.command;
-        } else if (proc.executablePath) {
-          targetSubject = path.basename(proc.executablePath);
-        }
-
-        const isMatch = adapter.processKeywords.some((kw) =>
-          targetSubject.toLowerCase().includes(kw.toLowerCase())
-        );
-
-        if (isMatch) {
+        const hay = `${proc.command} ${proc.args}`;
+        if (
+          adapter.processKeywords.some((kw) =>
+            hay.toLowerCase().includes(kw.toLowerCase())
+          )
+        ) {
           detectedPid = proc.pid;
           const derived = this.resolveConfigFromProcess(adapter, proc);
           if (derived && derived.configPath) {

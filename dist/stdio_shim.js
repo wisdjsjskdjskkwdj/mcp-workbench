@@ -231,6 +231,7 @@ export class StdioShim {
           Authorization: `Bearer ${this.lockInfo.token}`,
           Accept: "text/event-stream",
           "X-Mcp-Client-Ppid": String(process.ppid),
+          "X-Mcp-Client-Cwd": process.cwd(),
         },
       },
       (res) => {
@@ -278,6 +279,7 @@ export class StdioShim {
           "Content-Type": "application/json",
           Authorization: `Bearer ${this.lockInfo.token}`,
           "X-Mcp-Client-Ppid": String(process.ppid),
+          "X-Mcp-Client-Cwd": process.cwd(),
         },
       },
       (res) => {

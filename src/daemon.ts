@@ -14,15 +14,16 @@ import { McpAggregator } from "./aggregator.js";
 import { MetaToolsProvider } from "./meta_tools.js";
 import { GatewayCore } from "./gateway_core.js";
 import { ClientAutoBinder } from "./client_binder.js";
+import { OpenApiConnector } from "./openapi_connector.js";
+import { ContextProfileRouter } from "./profile_router.js";
+import { PolicyGuard } from "./policy_guard.js";
+import { SoftwareBridge } from "./software_bridge.js";
+import { BuilderSandbox } from "./builder_sandbox.js";
 
 /**
- * Single-Instance Core Daemon (`mcp-workbenchd`).
- * Features:
- * 1. Exclusive PID lockfile (`workbench-daemon.lock.json`) with stale-process recovery.
- * 2. Random per-instance Bearer authentication token.
- * 3. Streamable HTTP MCP Endpoint (`POST /mcp` + `GET /mcp` SSE stream for server-initiated notifications).
- * 4. Health & State Inspection Endpoint (`GET /health`).
- * 5. File watcher on `workbench.json` for external/GUI config hot-reload.
+ * Single-Instance Core Daemon v0.0.5 (`mcp-workbenchd`).
+ * Integrates all 5 core modules + ClientAutoBinder with out-of-band `/admin/approve`
+ * and Host Software Reverse IPC Bridge (`/bridge/register`, `/bridge/stream`, `/bridge/callback`).
  */
 export class WorkbenchDaemon {
   private readonly rootDir: string;
@@ -31,14 +32,20 @@ export class WorkbenchDaemon {
   private readonly port: number;
   private readonly host = "127.0.0.1";
   private readonly token: string;
+  private readonly adminSecret: string;
 
   public readonly registry: WorkbenchRegistry;
   public readonly processPool: ProcessPool;
+  public readonly openApiConnector: OpenApiConnector;
+  public readonly profileRouter: ContextProfileRouter;
+  public readonly policyGuard: PolicyGuard;
+  public readonly softwareBridge: SoftwareBridge;
+  public readonly builderSandbox: BuilderSandbox;
   public readonly aggregator: McpAggregator;
   public readonly clientBinder: ClientAutoBinder;
   public readonly metaTools: MetaToolsProvider;
-  public readonly connectedClientPids = new Set<number>();
   public readonly gatewayCore: GatewayCore;
+  public readonly connectedClientPids = new Set<number>();
 
   private server: http.Server | null = null;
   private readonly sseClients = new Set<http.ServerResponse>();
@@ -50,21 +57,49 @@ export class WorkbenchDaemon {
     this.lockPath = path.join(this.rootDir, ".workbench-daemon.lock.json");
     this.port = port;
     this.token = crypto.randomBytes(24).toString("hex");
+    this.adminSecret = crypto.randomBytes(24).toString("hex");
 
     this.registry = new WorkbenchRegistry(this.configPath);
     this.processPool = new ProcessPool(this.registry, this.rootDir);
-    this.aggregator = new McpAggregator(this.registry, this.processPool);
-    this.clientBinder = new ClientAutoBinder(this.registry, this.rootDir, this.aggregator);
+    this.openApiConnector = new OpenApiConnector(this.registry, this.rootDir);
+    this.profileRouter = new ContextProfileRouter(this.registry);
+    this.policyGuard = new PolicyGuard(this.adminSecret);
+    this.softwareBridge = new SoftwareBridge(this.registry);
+
+    this.aggregator = new McpAggregator(
+      this.registry,
+      this.processPool,
+      this.openApiConnector,
+      this.profileRouter,
+      this.policyGuard,
+      this.softwareBridge
+    );
+    this.builderSandbox = new BuilderSandbox(
+      this.registry,
+      this.aggregator,
+      this.rootDir
+    );
+    this.clientBinder = new ClientAutoBinder(
+      this.registry,
+      this.rootDir,
+      this.aggregator
+    );
     this.metaTools = new MetaToolsProvider(
       this.registry,
       this.processPool,
       this.aggregator,
-      this.clientBinder
+      this.clientBinder,
+      this.openApiConnector,
+      this.profileRouter,
+      this.policyGuard,
+      this.softwareBridge,
+      this.builderSandbox
     );
     this.gatewayCore = new GatewayCore(
       this.registry,
       this.aggregator,
-      this.metaTools
+      this.metaTools,
+      this.profileRouter
     );
 
     this.gatewayCore.on(
@@ -79,11 +114,6 @@ export class WorkbenchDaemon {
     );
   }
 
-  /**
-   * Enforces Single-Instance execution:
-   * Checks lockfile, verifies if PID is alive and `/health` responds; if alive, throws a clear error
-   * with existing instance metadata; if stale, cleans up lockfile and proceeds.
-   */
   private async acquireSingleInstanceLock(): Promise<void> {
     if (fs.existsSync(this.lockPath)) {
       try {
@@ -103,7 +133,6 @@ export class WorkbenchDaemon {
             `ALREADY_RUNNING: MCP Workbench Daemon is already running (PID=${existing.pid}, Port=${existing.port}).`
           );
         }
-        // Stale lockfile from crashed process: clean up automatically
         fs.unlinkSync(this.lockPath);
       } catch (err) {
         if (err instanceof Error && err.message.startsWith("ALREADY_RUNNING:")) {
@@ -122,8 +151,9 @@ export class WorkbenchDaemon {
       host: this.host,
       port: this.port,
       token: this.token,
+      adminSecret: this.adminSecret,
       startedAt: new Date().toISOString(),
-      version: "0.0.1",
+      version: "0.0.5",
     };
     fs.writeFileSync(this.lockPath, JSON.stringify(lockInfo, null, 2), {
       encoding: "utf-8",
@@ -132,7 +162,6 @@ export class WorkbenchDaemon {
   }
 
   public async start(): Promise<DaemonLockInfo> {
-    // Phase 1: Check existing lock before starting
     if (fs.existsSync(this.lockPath)) {
       try {
         const existing = JSON.parse(
@@ -157,9 +186,9 @@ export class WorkbenchDaemon {
         }
       }
     }
+
     await this.aggregator.reconcileAll();
 
-    // Watch workbench.json for external edits (simulating GUI or manual config edit)
     fs.watchFile(this.configPath, { interval: 250 }, () => {
       if (this.registry.reloadDesiredConfigFromDisk()) {
         void this.aggregator.reconcileAll();
@@ -169,38 +198,112 @@ export class WorkbenchDaemon {
     this.server = http.createServer(async (req, res) => {
       const url = new URL(req.url ?? "/", `http://${this.host}:${this.port}`);
 
-      // 1. Public local health check
+      // 1. Public Health Check
       if (req.method === "GET" && url.pathname === "/health") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
             status: "ok",
             pid: process.pid,
-            version: "0.0.1",
+            version: "0.0.5",
             servers: this.registry.getAllRuntimeStates(),
             totalTools: this.registry.getAllTools().length,
             topLevelTools: this.registry.getTopLevelExposedTools().length,
+            activeBridges: this.softwareBridge.listActiveBridges().length,
             notificationsSent: this.notificationLog.length,
           })
         );
         return;
       }
 
-      // Verify Bearer token on protected endpoints
-      const authHeader = req.headers["authorization"] ?? "";
-      if (authHeader !== `Bearer ${this.token}`) {
-        res.writeHead(401, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Unauthorized: Invalid Daemon Bearer Token" }));
+      // 2. Out-of-Band Human/GUI Admin Approval Endpoint (`POST /admin/approve`)
+      if (req.method === "POST" && url.pathname === "/admin/approve") {
+        const providedSecret = String(
+          req.headers["x-workbench-admin-secret"] ?? ""
+        );
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        try {
+          const parsed = JSON.parse(body);
+          const approved = this.policyGuard.approvePendingTokenWithAdminSecret(
+            String(parsed.approval_token ?? ""),
+            providedSecret
+          );
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ approved, approvalToken: parsed.approval_token }));
+        } catch (err) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              error: err instanceof Error ? err.message : String(err),
+            })
+          );
+        }
         return;
       }
 
-      const callerPpid = Number(req.headers["x-mcp-client-ppid"] ?? 0);
-      if (callerPpid > 0) {
-        this.connectedClientPids.add(callerPpid);
-        this.clientBinder.attributeSessionByPpid(callerPpid);
+      // Verify Bearer token for `/mcp` and `/bridge/*`
+      const authHeader = req.headers["authorization"] ?? "";
+      if (authHeader !== `Bearer ${this.token}`) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({ error: "Unauthorized: Invalid Daemon Bearer Token" })
+        );
+        return;
       }
 
-      // 2. Streamable HTTP MCP Endpoint (GET /mcp for server-to-client notification stream)
+      // 3. Host Software Reverse IPC Bridge Endpoints (`/bridge/register`, `/bridge/stream`, `/bridge/callback`)
+      if (req.method === "POST" && url.pathname === "/bridge/register") {
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        const reg = JSON.parse(body);
+        const tools = this.softwareBridge.registerPlugin(reg);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            status: "bridge_registered",
+            bridgeId: reg.bridgeId,
+            toolCount: tools.length,
+          })
+        );
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/bridge/stream") {
+        const bridgeId = String(url.searchParams.get("bridge_id") ?? "");
+        this.softwareBridge.attachCommandStream(bridgeId, req, res);
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/bridge/callback") {
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        const cb = JSON.parse(body);
+        const ok = this.softwareBridge.submitBridgeCallback(
+          String(cb.bridgeId),
+          String(cb.callId),
+          cb.result,
+          cb.error
+        );
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok }));
+        return;
+      }
+
+      // Attribute session by PPID and resolve client name for ContextProfileRouter
+      const callerPpid = Number(req.headers["x-mcp-client-ppid"] ?? 0);
+      let callerClientName: string | null = req.headers["x-mcp-client-name"]
+        ? String(req.headers["x-mcp-client-name"])
+        : null;
+      if (callerPpid > 0) {
+        this.connectedClientPids.add(callerPpid);
+        const session = this.clientBinder.attributeSessionByPpid(callerPpid);
+        if (!callerClientName && session) {
+          callerClientName = session.clientName;
+        }
+      }
+
+      // 4. Streamable HTTP MCP Notification Stream (`GET /mcp`)
       if (req.method === "GET" && url.pathname === "/mcp") {
         res.writeHead(200, {
           "Content-Type": "text/event-stream",
@@ -214,7 +317,7 @@ export class WorkbenchDaemon {
         return;
       }
 
-      // 3. Streamable HTTP MCP Endpoint (POST /mcp for JSON-RPC 2.0 requests)
+      // 5. Streamable HTTP MCP Request Endpoint (`POST /mcp`)
       if (req.method === "POST" && url.pathname === "/mcp") {
         let body = "";
         for await (const chunk of req) {
@@ -222,7 +325,14 @@ export class WorkbenchDaemon {
         }
         try {
           const rpcReq = JSON.parse(body) as JsonRpcRequest;
-          const rpcResp = await this.gatewayCore.handleJsonRpcRequest(rpcReq);
+          const callerCwd = req.headers["x-mcp-client-cwd"]
+            ? String(req.headers["x-mcp-client-cwd"])
+            : null;
+          const rpcResp = await this.gatewayCore.handleJsonRpcRequest(rpcReq, {
+            callerPpid: callerPpid > 0 ? callerPpid : null,
+            callerCwd,
+            callerClientName,
+          });
           const sessionId =
             (req.headers["mcp-session-id"] as string) ??
             `sess_${crypto.randomBytes(8).toString("hex")}`;
@@ -260,7 +370,6 @@ export class WorkbenchDaemon {
       this.server!.listen(this.port, this.host, () => resolve());
     });
 
-    // Phase 2: Commit `.workbench-daemon.lock.json` ONLY AFTER HTTP server is actively listening!
     await this.acquireSingleInstanceLock();
     return JSON.parse(fs.readFileSync(this.lockPath, "utf-8")) as DaemonLockInfo;
   }
@@ -290,7 +399,6 @@ export class WorkbenchDaemon {
   }
 }
 
-// Allow direct CLI execution: `node dist/daemon.js`
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const rootDir = process.env.MCP_WORKBENCH_ROOT ?? process.cwd();
   const port = Number(process.env.MCP_WORKBENCH_PORT ?? 43110);
@@ -299,7 +407,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     .start()
     .then((lock) => {
       console.log(
-        `[mcp-workbenchd] Listening on http://${lock.host}:${lock.port}/mcp (PID=${lock.pid})`
+        `[mcp-workbenchd v0.0.5] Listening on http://${lock.host}:${lock.port}/mcp (PID=${lock.pid})`
       );
     })
     .catch((err) => {

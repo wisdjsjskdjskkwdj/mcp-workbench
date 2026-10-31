@@ -35,9 +35,11 @@ export class WorkbenchRegistry extends EventEmitter {
 
   initRuntimeStates() {
     for (const serverId of Object.keys(this.desiredConfig.servers)) {
+      const cfg = this.desiredConfig.servers[serverId];
       if (!this.runtimeStates.has(serverId)) {
         this.runtimeStates.set(serverId, {
           serverId,
+          serverType: cfg?.serverType ?? "stdio_process",
           phase: "stopped",
           pid: null,
           startedAt: null,
@@ -93,6 +95,7 @@ export class WorkbenchRegistry extends EventEmitter {
     if (!this.runtimeStates.has(config.id)) {
       this.runtimeStates.set(config.id, {
         serverId: config.id,
+        serverType: config.serverType ?? "stdio_process",
         phase: "stopped",
         pid: null,
         startedAt: null,
@@ -118,8 +121,10 @@ export class WorkbenchRegistry extends EventEmitter {
   updateRuntimeState(
     serverId,
     patch) {
+    const cfg = this.desiredConfig.servers[serverId];
     const existing = this.runtimeStates.get(serverId) ?? {
       serverId,
+      serverType: cfg?.serverType ?? "stdio_process",
       phase: "stopped",
       pid: null,
       startedAt: null,

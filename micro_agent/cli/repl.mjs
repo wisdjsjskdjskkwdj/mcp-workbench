@@ -7,6 +7,7 @@ import { handleAddServer, handleRemoveServer } from "./commands/cmd_servers.mjs"
 import { handleScan, handleBind, handleUnbind } from "./commands/cmd_clients.mjs";
 import { handleTest } from "./commands/cmd_test.mjs";
 import { cmdHistory, cmdSnapshot, cmdDiff, cmdRollback, cmdUndo } from "./commands/cmd_version.mjs";
+import { handlePolicy, handleBridge, handleConnector } from "./commands/cmd_v005.mjs";
 
 export class ReplSession {
   constructor(client, rootDir) {
@@ -29,6 +30,7 @@ export class ReplSession {
     const commandList = [
       "help", "status", "servers", "tools", "call", "search", 
       "invoke", "add", "remove", "scan", "bind", "unbind", "test",
+      "policy", "bridge", "connector",
       "history", "snapshot", "diff", "rollback", "undo", "clear", "exit", "quit"
     ];
 
@@ -118,6 +120,9 @@ export class ReplSession {
       ["scan", "扫描本机已安装的 AI 客户端 (Cursor, Claude 等)"],
       ["bind <client> [options]", "一键无损接管外部客户端 (例如: bind cursor)"],
       ["unbind <client>", "一键还原外部客户端配置 (例如: unbind cursor)"],
+      ["policy <list|audit>", "查看安全策略待批调用或审计日志 (例如: policy audit 10)"],
+      ["bridge", "查看宿主软件反向 IPC 网桥状态 (Revit, Blender 等)"],
+      ["connector import <id> <file>", "导入 OpenAPI 规范并自动挂载为虚拟 MCP 服务"],
       ["test [suite]", "快速执行测试套件 (可选: all, math, clock, cold, weather, client)"],
       ["history [limit]", "查看项目历史版本、快照记录与工作区状态"],
       ["snapshot <name> [desc]", "为当前项目创建全局原子快照 (防手抖/防改坏)"],
@@ -213,6 +218,23 @@ export class ReplSession {
       case "test":
         await this.refreshTools();
         await handleTest(this.client, this.tools, args[0] || "all");
+        break;
+
+      case "policy":
+      case "guard":
+      case "audit":
+        await handlePolicy(this.client, args);
+        break;
+
+      case "bridge":
+      case "bridges":
+        await handleBridge(this.client, args);
+        break;
+
+      case "connector":
+      case "openapi":
+        await handleConnector(this.client, args);
+        await this.refreshTools();
         break;
 
       case "history":

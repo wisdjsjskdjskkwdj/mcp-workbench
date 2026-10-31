@@ -7,7 +7,9 @@
 ## 1. 核心设计理念
 
 - **单入口聚合（Single-Entrypoint Aggregation）**：消除外部 AI 客户端（Cursor、Claude、Antigravity）分别配置数十个微服务与端口的复杂性，对外统一暴露标准的 HTTP (`127.0.0.1:43110/mcp`) 与 Stdio (`dist/stdio_shim.js`) 双协议通道。
-- **本地优先（Local-First & Zero Token Consumption）**：所有网关进程池、自愈检测与微智能体测试套件完全运行在本地，不依赖任何第三方付费 LLM API，测试成本为零。
+- **四驱动模型（4 Server Driver Types）**：支持传统子进程（`stdio_process`）、零子进程 OpenAPI/REST API 虚拟映射（`virtual_openapi`）、宿主软件主线程反向 IPC 网桥（`software_bridge`）以及 Agent 现场自合成自测沙箱（`builder_sandbox`）。
+- **零信任策略与带外审批（PolicyGuard & Out-of-Band Admin）**：高危操作（文件修改、删除等）通过独立的带外管理端点（`/admin/approve`）配合人类审批密钥放行，防范 Agent 自审批越权。
+- **精细化角色/工作区隔离（ContextProfileRouter）**：根据客户端进程名（PPID反查）与工作区 CWD 实现全链路（列表 + 搜索 + 穿透调用）工具严格隔离。
 - **全隐式守护（Zero Window Popups）**：通过底层注入 Windows `CREATE_NO_WINDOW (0x08000000)`，消除任何后台黑框弹窗。
 - **自主回退与防改坏保障（Atomic Snapshot & Rollback）**：工作区内置原子快照机制，随时可一键备份、比对代码差异与安全回滚。
 
@@ -24,17 +26,22 @@ F:\mcp-workbench-prototype-v0.0.3\
 │   ├── ARCHITECTURE.md       # 本文档（系统架构与设计说明）
 │   └── VERSION_CONTROL.md    # 项目版本管理、快照与回滚操作指南
 ├── src/                      # 网关核心 TypeScript 源码
-│   ├── types.ts              # 核心协议类型定义 (JSON-RPC, MCP)
+│   ├── types.ts              # 核心协议类型定义 (JSON-RPC, 4类驱动类型, MCP)
 │   ├── registry.ts           # 服务状态、工具缓存与运行时注册表
 │   ├── process_pool.ts       # 轻量级隐式进程池与生命周期管理
-│   ├── aggregator.ts         # MCP 客户端池、握手协议与工具调用路由
-│   ├── meta_tools.ts         # 网关内置元工具 (服务增删、冷工具搜索、版本快照)
+│   ├── aggregator.ts         # 统一多驱动工具聚合器与调度中心
+│   ├── meta_tools.ts         # 网关内置 19 个全局元工具 (服务增删、冷工具搜索、版本快照、策略配置)
 │   ├── version_manager.ts    # Git 驱动的原子快照与安全回滚管理器
 │   ├── client_binder.ts      # 5层漏斗外部客户端智能探测与安全合并
 │   ├── gateway_core.ts       # JSON-RPC 请求调度与会话路由器
 │   ├── daemon.ts             # 单例核心守护进程 (mcp-workbenchd)
 │   ├── stdio_shim.ts         # 零触感自唤醒 Stdio-to-Daemon 垫片
-│   └── verify_acceptance.ts  # 8大网关核心验收测试用例
+│   ├── openapi_connector.ts  # [Module 1] OpenAPI 3.x 零子进程虚拟连接器
+│   ├── profile_router.ts     # [Module 2] Context Profile 角色与工作区全链路隔离路由
+│   ├── policy_guard.ts       # [Module 3] PolicyGuard 安全策略、两阶段围栏与带外审批
+│   ├── software_bridge.ts    # [Module 4] 桌面宿主软件反向 IPC 网桥 (Revit/Blender)
+│   ├── builder_sandbox.ts    # [Module 5] Agent 工具代码合成与隔离沙箱自测引擎
+│   └── verify_acceptance.ts  # 14 大网关全链路端到端自动化验收测试用例
 ├── dist/                     # 编译生成 / 运行时 JavaScript 脚本
 │   ├── test_servers/         # 模拟测试用 MCP 服务 (mock_server_a/b/c)
 │   └── (与 src 对应的 .js 运行时模块)

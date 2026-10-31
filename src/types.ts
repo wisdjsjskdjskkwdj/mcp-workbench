@@ -1,6 +1,5 @@
 /**
- * Core Domain & Interface Contracts for MCP Workbench Gateway Prototype v0.0.1
- * Enforces strict separation between Desired Config State, Actual Runtime State, and Aggregated Tool Registry.
+ * Core Domain & Interface Contracts for MCP Workbench Gateway Prototype v0.0.5
  */
 
 export interface JsonSchema {
@@ -11,9 +10,16 @@ export interface JsonSchema {
   additionalProperties?: boolean;
 }
 
+export type ServerDriverType =
+  | "stdio_process"
+  | "virtual_openapi"
+  | "software_bridge"
+  | "builder_sandbox";
+
 /** 1. Desired State (Persisted in workbench.json) */
 export interface DesiredServerConfig {
   id: string;
+  serverType?: ServerDriverType;
   command: string;
   args: string[];
   env?: Record<string, string>;
@@ -36,7 +42,7 @@ export interface WorkbenchDesiredConfig {
   servers: Record<string, DesiredServerConfig>;
 }
 
-/** 2. Actual Runtime State (Held exclusively in Daemon ProcessPool & Reconciler) */
+/** 2. Actual Runtime State */
 export type ServerLifecyclePhase =
   | "stopped"
   | "starting"
@@ -47,6 +53,7 @@ export type ServerLifecyclePhase =
 
 export interface ActualServerRuntimeState {
   serverId: string;
+  serverType: ServerDriverType;
   phase: ServerLifecyclePhase;
   pid: number | null;
   startedAt: string | null;
@@ -59,17 +66,13 @@ export interface ActualServerRuntimeState {
 
 /** 3. Aggregated Tool Record with Stable Internal ID */
 export interface ToolRecord {
-  /** Stable internal identifier: tool_<sha256_short(server_id + "::" + original_name)> */
   toolId: string;
   serverId: string;
   originalName: string;
-  /** External name exposed to top-level MCP tools/list: <server_id>__<original_name> */
   exposedName: string;
   description: string;
   inputSchema: JsonSchema;
-  /** Whether enabled by server & profile rules */
   enabled: boolean;
-  /** Whether surfaced in top-level tools/list (true) or hidden for on-demand search/invoke (false) */
   exposeTopLevel: boolean;
 }
 
@@ -78,7 +81,10 @@ export interface DaemonLockInfo {
   pid: number;
   host: string;
   port: number;
+  /** Agent/Shim bearer token for `/mcp` and `/bridge` */
   token: string;
+  /** Separate out-of-band Human/GUI Admin Secret for `/admin/approve` (never exposed to Agent tools) */
+  adminSecret: string;
   startedAt: string;
   version: string;
 }

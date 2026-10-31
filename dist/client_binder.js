@@ -195,7 +195,7 @@ export class ClientAutoBinder {
         installBase,
         adapter.portableConfigRelPath
       );
-      if (fs.existsSync(portableCandidate)) {
+      if (fs.existsSync(portableCandidate) || fs.existsSync(installBase)) {
         return {
           installPath: installBase,
           configPath: portableCandidate,
@@ -227,23 +227,12 @@ export class ClientAutoBinder {
 
       // Check if process is currently running (used for both L3 discovery and write-back safety check)
       for (const proc of runningProcs) {
-        if (proc.pid === process.pid) continue;
-
-        // Check if the process executable or main script matches adapter keywords
-        const isNode = proc.command.toLowerCase().startsWith("node");
-        let targetSubject = proc.command;
-        if (isNode) {
-          const scriptMatch = proc.args.match(/(\S+\.(?:js|mjs|cjs|ts))/i);
-          targetSubject = scriptMatch ? path.basename(scriptMatch[1]) : proc.command;
-        } else if (proc.executablePath) {
-          targetSubject = path.basename(proc.executablePath);
-        }
-
-        const isMatch = adapter.processKeywords.some((kw) =>
-          targetSubject.toLowerCase().includes(kw.toLowerCase())
-        );
-
-        if (isMatch) {
+        const hay = `${proc.command} ${proc.args}`;
+        if (
+          adapter.processKeywords.some((kw) =>
+            hay.toLowerCase().includes(kw.toLowerCase())
+          )
+        ) {
           detectedPid = proc.pid;
           const derived = this.resolveConfigFromProcess(adapter, proc);
           if (derived && derived.configPath) {
@@ -330,7 +319,7 @@ export class ClientAutoBinder {
   /**
    * Surgically binds a client with Write-Back Race Protection and Zero-Blackout Takeover:
    * - If `adapter.reloadBehavior === "exit_overwrite"` and the process is currently running (`detectedPid !== null`)
-   *   and `force` is false, returns status `"staged_wait_exit"` instead of risking a write-back overwrite!
+   *   and `force` is false, returns status `"staged_wait_exit"` instead of risking a write-back overwrite
    * - Supports `mode: "exclusive" | "side_by_side"` (default `"exclusive"` with automatic server import & startup).
    */
   async bindClient(
@@ -424,7 +413,7 @@ export class ClientAutoBinder {
     for (const [srvName, srvDef] of Object.entries(existingMcpServers)) {
       if (srvName === "mcp-workbench" || !srvDef || !srvDef.command) continue;
       if (!this.registry.getDesiredServer(srvName)) {
-        // Conflict 2 Fix: Enable runnable imported servers immediately and reconcile so zero tools go dark!
+        // Conflict 2 Fix: Enable runnable imported servers immediately and reconcile so zero tools go dark
         const shouldAutoStart = options.autoStartImported !== false;
         const importedConfig = {
           id: srvName,

@@ -4,21 +4,40 @@
 import { VersionManager } from "./version_manager.js";
 
 /**
- * Built-in Self-Bootstrapping & Cache-Bypassing Meta-Tools.
- * Exposed with `studio__` naming (and aliased to `studio.` for direct invocation) so any Agent
- * can manage MCP servers, search cold tools, and invoke newly registered tools in the same turn.
+ * Built-in Self-Bootstrapping & Governance Meta-Tools (v0.0.5).
+ * Exposes 16 `studio__*` tools across all 5 core subsystems.
+ * Note: Human approval of destructive tokens is intentionally restricted to out-of-band
+ * `/admin/approve` (or requires `admin_secret`) so an Agent cannot self-approve its own destructive calls.
  */
 export class MetaToolsProvider {
+
+
+
+
+
+
+
+
 
   constructor(
     registry,
     processPool,
     aggregator,
-    clientBinder) {
+    clientBinder,
+    openApiConnector,
+    profileRouter,
+    policyGuard,
+    softwareBridge,
+    builderSandbox) {
     this.registry = registry;
     this.processPool = processPool;
     this.aggregator = aggregator;
     this.clientBinder = clientBinder;
+    this.openApiConnector = openApiConnector;
+    this.profileRouter = profileRouter;
+    this.policyGuard = policyGuard;
+    this.softwareBridge = softwareBridge;
+    this.builderSandbox = builderSandbox;
     this.versionManager = new VersionManager(process.env.MCP_WORKBENCH_ROOT ?? process.cwd());
   }
 
@@ -27,28 +46,28 @@ export class MetaToolsProvider {
       {
         name: "studio__client__scan",
         description:
-          "Scan the machine using the 5-Layer Discovery Funnel (Standard Paths, Install Pre-Provisioning, OS Runtime Process Table, PPID Trace) to locate AI Agents.",
-        inputSchema: {
-          type: "object",
-          properties: {},
-        },
+          "Scan the machine using the 4-Layer Pre-Bind Discovery Funnel (Standard Paths, Install Pre-Provisioning, OS Runtime Process Table, Manual Path) to locate AI Agents.",
+        inputSchema: { type: "object", properties: {} },
       },
       {
         name: "studio__client__bind",
         description:
-          "Surgically bind an AI Agent client to MCP Workbench (importing its existing scattered MCP servers, backing up original config, and injecting the unified Shim entrypoint).",
+          "Surgically bind an AI Agent client to MCP Workbench (importing and starting its existing scattered MCP servers, backing up original config, and injecting the unified Shim entrypoint).",
         inputSchema: {
           type: "object",
           properties: {
             client_id: { type: "string", description: "Target client ID (e.g. 'cursor', 'claude-code', 'windsurf')" },
-            manual_path: { type: "string", description: "Optional manual install directory, executable path, or config file path if L1-L4 did not find it" },
+            manual_path: { type: "string", description: "Optional manual install directory, executable path, or config file path" },
+            mode: { type: "string", description: "'exclusive' (default) or 'side_by_side'" },
+            force: { type: "boolean", description: "Force write even if an exit_overwrite client is currently running" },
+            auto_start_imported: { type: "boolean", description: "Immediately start imported MCP servers (default true)" },
           },
           required: ["client_id"],
         },
       },
       {
         name: "studio__client__unbind",
-        description: "Restore a bound AI Agent client's original configuration from its backup.",
+        description: "Restore a bound AI Agent client's original configuration from its .workbench.bak backup.",
         inputSchema: {
           type: "object",
           properties: {
@@ -60,34 +79,28 @@ export class MetaToolsProvider {
       {
         name: "studio__server__list",
         description:
-          "List all configured MCP servers, comparing Desired State (workbench.json) with Actual Runtime State and tool counts.",
-        inputSchema: {
-          type: "object",
-          properties: {},
-        },
+          "List all configured MCP servers across all 4 driver types (stdio_process, virtual_openapi, software_bridge, builder_sandbox).",
+        inputSchema: { type: "object", properties: {} },
       },
       {
         name: "studio__server__add",
         description:
-          "Dynamically register, start, handshake, and mount a new MCP Server into the Gateway without restarting host Agents.",
+          "Dynamically register, start, handshake, and mount a new stdio MCP Server into the Gateway without restarting host Agents.",
         inputSchema: {
           type: "object",
           properties: {
-            id: { type: "string", description: "Unique server identifier (e.g. 'weather')" },
+            id: { type: "string", description: "Unique server identifier" },
             command: { type: "string", description: "Executable command (e.g. 'node', 'uvx', 'npx')" },
             args: { type: "array", description: "Command arguments array" },
             env: { type: "object", description: "Optional environment variables" },
-            highFrequencyTools: {
-              type: "array",
-              description: "Optional list of tool names to expose at top-level; omit to expose all",
-            },
+            highFrequencyTools: { type: "array", description: "Optional list of tool names to expose at top-level" },
           },
           required: ["id", "command", "args"],
         },
       },
       {
         name: "studio__server__remove",
-        description: "Stop and remove an MCP Server from the Gateway and workbench.json.",
+        description: "Stop and remove any MCP Server (stdio, virtual OpenAPI, bridge, or sandbox) from the Gateway.",
         inputSchema: {
           type: "object",
           properties: {
@@ -98,7 +111,7 @@ export class MetaToolsProvider {
       },
       {
         name: "studio__server__restart",
-        description: "Restart an existing MCP Server process and refresh its tool definitions.",
+        description: "Restart an existing MCP Server or reload a virtual OpenAPI connector.",
         inputSchema: {
           type: "object",
           properties: {
@@ -110,7 +123,7 @@ export class MetaToolsProvider {
       {
         name: "studio__tool__search",
         description:
-          "Search across all registered MCP tools (including cold/non-top-level tools and newly mounted servers) by keyword or server ID.",
+          "Search across registered MCP tools allowed in the caller's active Context Profile by keyword or server ID.",
         inputSchema: {
           type: "object",
           properties: {
@@ -123,15 +136,107 @@ export class MetaToolsProvider {
       {
         name: "studio__tool__invoke",
         description:
-          "Directly invoke any registered downstream tool via the Gateway with full schema & permission verification, bypassing client tool-list caching.",
+          "Directly invoke any registered downstream tool allowed in the caller's Profile with full PolicyGuard & JSON Schema verification.",
         inputSchema: {
           type: "object",
           properties: {
-            server_id: { type: "string", description: "Target MCP server ID (e.g. 'weather')" },
-            tool_name: { type: "string", description: "Original tool name (e.g. 'get_forecast') or exposed name" },
+            server_id: { type: "string", description: "Target MCP server ID" },
+            tool_name: { type: "string", description: "Original tool name or exposed name" },
             arguments: { type: "object", description: "Complete arguments object for the target downstream tool" },
           },
           required: ["server_id", "tool_name", "arguments"],
+        },
+      },
+      {
+        name: "studio__connector__import_openapi",
+        description:
+          "Zero-code OpenAPI Connector: import an OpenAPI 3.x spec into a persisted virtual MCP server without spawning child processes.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            connector_id: { type: "string", description: "Unique virtual server ID (e.g. 'crm_api')" },
+            spec: { type: "object", description: "OpenAPI 3.x JSON specification object" },
+            base_url: { type: "string", description: "Optional base URL override" },
+            auth_type: { type: "string", description: "'none' | 'bearer' | 'api_key_header'" },
+            auth_token: { type: "string", description: "Optional Bearer token or API key" },
+            pick_fields: { type: "array", description: "Optional whitelist of top-level JSON response fields to keep" },
+          },
+          required: ["connector_id", "spec"],
+        },
+      },
+      {
+        name: "studio__profile__upsert",
+        description:
+          "Create or update a context-aware Profile routing rule that isolates exposed and callable MCP servers by workspace CWD or client name.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            profile_id: { type: "string", description: "Profile identifier" },
+            description: { type: "string", description: "Human-readable description" },
+            allowed_servers: { type: "array", description: "List of server IDs allowed in this profile" },
+            match_workspace_substr: { type: "string", description: "Substring in caller CWD that activates this profile" },
+            match_client_keyword: { type: "string", description: "Client name keyword that activates this profile" },
+          },
+          required: ["profile_id", "allowed_servers"],
+        },
+      },
+      {
+        name: "studio__policy__set_rule",
+        description:
+          "Configure a security firewall rule (risk classification, forbidden parameter regex fence, or human approval gate).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            rule_id: { type: "string", description: "Unique rule identifier" },
+            target_tool: { type: "string", description: "Target exposed tool name or '*'" },
+            risk_level: { type: "string", description: "'safe' | 'mutating' | 'destructive'" },
+            deny_param_regex: { type: "string", description: "Forbidden parameter regex pattern" },
+            require_approval: { type: "boolean", description: "Require one-time human approval token before execution" },
+          },
+          required: ["rule_id", "target_tool", "risk_level"],
+        },
+      },
+      {
+        name: "studio__policy__list_pending",
+        description:
+          "List pending destructive tool calls awaiting human/GUI approval via /admin/approve.",
+        inputSchema: { type: "object", properties: {} },
+      },
+      {
+        name: "studio__policy__audit_log",
+        description:
+          "Retrieve the Flight Recorder audit log of recent tool invocations and security policy decisions.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            limit: { type: "number", description: "Max entries to return" },
+          },
+        },
+      },
+      {
+        name: "studio__bridge__list",
+        description:
+          "List connected desktop host software plugins (e.g. Blender, Revit, AutoCAD) registered via the Reverse IPC SoftwareBridge.",
+        inputSchema: { type: "object", properties: {} },
+      },
+      {
+        name: "studio__builder__create_server",
+        description:
+          "Synthesize a new custom MCP Server in JavaScript, verify it against mandatory self-tests in an isolated trial process, and hot-mount it into the Gateway.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            server_id: { type: "string", description: "Unique server ID for the synthesized MCP server" },
+            tools: {
+              type: "array",
+              description: "Array of { name, description, inputSchema, handlerBodyJs }",
+            },
+            self_tests: {
+              type: "array",
+              description: "Mandatory array of { toolName, arguments, expectedSubstring } verified before mounting",
+            },
+          },
+          required: ["server_id", "tools", "self_tests"],
         },
       },
       {
@@ -181,10 +286,176 @@ export class MetaToolsProvider {
 
   async executeMetaTool(
     rawName,
-    args) {
+    args,
+    callerPpid = null,
+    callerCwd = null,
+    callerClientName = null
+  ) {
     const name = rawName.replace(/^studio__/, "studio.").replace(/__/g, ".");
 
     switch (name) {
+      case "studio.connector.import_openapi": {
+        if (!this.openApiConnector) {
+          throw new Error("OpenApiConnector is not attached.");
+        }
+        const connectorId = String(args.connector_id ?? "").trim();
+        const spec = args.spec;
+        const tools = this.openApiConnector.importOpenApiSpec(connectorId, spec, {
+          baseUrl: args.base_url,
+          authType: args.auth_type,
+          authToken: args.auth_token,
+          pickFields: args.pick_fields,
+        });
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  status: "openapi_mounted",
+                  connectorId,
+                  toolCount: tools.length,
+                  tools: tools.map((t) => ({
+                    toolId: t.toolId,
+                    exposedName: t.exposedName,
+                    description: t.description,
+                    inputSchema: t.inputSchema,
+                  })),
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      }
+
+      case "studio.profile.upsert": {
+        if (!this.profileRouter) {
+          throw new Error("ContextProfileRouter is not attached.");
+        }
+        const rule = this.profileRouter.upsertProfile({
+          profileId: String(args.profile_id),
+          description: String(args.description ?? ""),
+          allowedServers: Array.isArray(args.allowed_servers)
+            ? args.allowed_servers.map(String)
+            : ["*"],
+          matchWorkspaceSubstr: args.match_workspace_substr
+            ? String(args.match_workspace_substr)
+            : undefined,
+          matchClientKeyword: args.match_client_keyword
+            ? String(args.match_client_keyword)
+            : undefined,
+        });
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ status: "profile_upserted", rule }, null, 2),
+            },
+          ],
+        };
+      }
+
+      case "studio.policy.set_rule": {
+        if (!this.policyGuard) {
+          throw new Error("PolicyGuard is not attached.");
+        }
+        const rule = this.policyGuard.setPolicyRule({
+          ruleId: String(args.rule_id),
+          targetTool: String(args.target_tool),
+          riskLevel: (args.risk_level) ?? "safe",
+          denyParamRegex: args.deny_param_regex
+            ? String(args.deny_param_regex)
+            : undefined,
+          requireApproval: Boolean(args.require_approval),
+        });
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ status: "policy_rule_active", rule }, null, 2),
+            },
+          ],
+        };
+      }
+
+      case "studio.policy.list_pending": {
+        if (!this.policyGuard) {
+          throw new Error("PolicyGuard is not attached.");
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                { pendingApprovals: this.policyGuard.listPendingApprovals() },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      }
+
+      case "studio.policy.audit_log": {
+        if (!this.policyGuard) {
+          throw new Error("PolicyGuard is not attached.");
+        }
+        const limit = Number(args.limit ?? 50);
+        const logs = this.policyGuard.getAuditLogs(limit);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ count: logs.length, logs }, null, 2),
+            },
+          ],
+        };
+      }
+
+      case "studio.bridge.list": {
+        if (!this.softwareBridge) {
+          throw new Error("SoftwareBridge is not attached.");
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                { bridges: this.softwareBridge.listActiveBridges() },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      }
+
+      case "studio.builder.create_server": {
+        if (!this.builderSandbox) {
+          throw new Error("BuilderSandbox is not attached.");
+        }
+        const serverId = String(args.server_id ?? "").trim();
+        const tools = Array.isArray(args.tools) ? (args.tools) : [];
+        const selfTests = Array.isArray(args.self_tests)
+          ? (args.self_tests)
+          : [];
+        const res = await this.builderSandbox.buildVerifyAndMountServer(
+          serverId,
+          tools,
+          selfTests
+        );
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(res, null, 2),
+            },
+          ],
+        };
+      }
+
       case "studio.client.scan": {
         if (!this.clientBinder) {
           throw new Error("ClientAutoBinder is not attached.");
@@ -209,7 +480,10 @@ export class MetaToolsProvider {
         const bound = await this.clientBinder.bindClient(clientId, manualPath, {
           force: Boolean(args.force),
           mode: args.mode ? String(args.mode) : "exclusive",
-          autoStartImported: args.auto_start_imported !== undefined ? Boolean(args.auto_start_imported) : true,
+          autoStartImported:
+            args.auto_start_imported !== undefined
+              ? Boolean(args.auto_start_imported)
+              : true,
         });
         return {
           content: [
@@ -245,6 +519,7 @@ export class MetaToolsProvider {
           const serverTools = allTools.filter((t) => t.serverId === desired.id);
           return {
             serverId: desired.id,
+            serverType: desired.serverType ?? "stdio_process",
             desiredEnabled: desired.enabled,
             actualPhase: actual?.phase ?? "stopped",
             pid: actual?.pid ?? null,
@@ -274,10 +549,11 @@ export class MetaToolsProvider {
           ? args.args.map((a) => String(a))
           : [];
         if (!id || !command) {
-          throw new Error("studio.server.add requires non-empty 'id' and 'command'.");
+          throw new Error("studio__server__add requires non-empty 'id' and 'command'.");
         }
         const newConfig = {
           id,
+          serverType: "stdio_process",
           command,
           args: cmdArgs,
           env: (args.env) ?? {},
@@ -319,13 +595,24 @@ export class MetaToolsProvider {
 
       case "studio.server.remove": {
         const id = String(args.id ?? "").trim();
-        await this.processPool.stopServerProcess(id);
+        const cfg = this.registry.getDesiredServer(id);
+        const driver = cfg?.serverType ?? "stdio_process";
+        if (driver === "virtual_openapi" && this.openApiConnector) {
+          this.openApiConnector.removeVirtualConnector(id);
+        } else if (driver === "software_bridge" && this.softwareBridge) {
+          this.softwareBridge.handlePluginDisconnect(id);
+        } else {
+          await this.processPool.stopServerProcess(id);
+        }
         const removed = this.registry.removeDesiredServer(id);
         return {
           content: [
             {
               type: "text",
-              text: JSON.stringify({ status: removed ? "removed" : "not_found", serverId: id }),
+              text: JSON.stringify({
+                status: removed ? "removed" : "not_found",
+                serverId: id,
+              }),
             },
           ],
         };
@@ -336,6 +623,22 @@ export class MetaToolsProvider {
         const cfg = this.registry.getDesiredServer(id);
         if (!cfg) {
           throw new Error(`Server '${id}' not found in workbench.json.`);
+        }
+        const driver = cfg.serverType ?? "stdio_process";
+        if (driver === "virtual_openapi" && this.openApiConnector) {
+          const tools = this.openApiConnector.restorePersistedConnector(id);
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  status: "reloaded_virtual_openapi",
+                  serverId: id,
+                  toolCount: tools.length,
+                }),
+              },
+            ],
+          };
         }
         await this.processPool.stopServerProcess(id);
         const tools = await this.aggregator.connectAndDiscoverServer(cfg);
@@ -356,7 +659,18 @@ export class MetaToolsProvider {
       case "studio.tool.search": {
         const query = String(args.query ?? "");
         const serverFilter = args.server_id ? String(args.server_id) : undefined;
-        const matches = this.registry.searchTools(query, serverFilter);
+        let matches = this.registry.searchTools(query, serverFilter);
+        // Conflict Fix: Filter search results by caller's active Context Profile
+        if (this.profileRouter) {
+          matches = matches.filter(
+            (t) =>
+              this.profileRouter.isServerAllowedForContext(
+                t.serverId,
+                callerCwd ?? undefined,
+                callerClientName ?? undefined
+              ).allowed
+          );
+        }
         return {
           content: [
             {
@@ -393,18 +707,24 @@ export class MetaToolsProvider {
 
         if (!serverId || !toolName) {
           throw new Error(
-            "studio.tool.invoke requires 'server_id', 'tool_name', and 'arguments'."
+            "studio__tool__invoke requires 'server_id', 'tool_name', and 'arguments'."
           );
         }
 
         const toolRecord = this.registry.resolveTool(serverId, toolName);
         if (!toolRecord) {
           throw new Error(
-            `Tool '${toolName}' not found on server '${serverId}'. Call studio.tool.search to inspect available tools.`
+            `Tool '${toolName}' not found on server '${serverId}'. Call studio__tool__search to inspect available tools.`
           );
         }
 
-        return await this.aggregator.invokeDownstreamTool(toolRecord, toolArgs);
+        return await this.aggregator.invokeDownstreamTool(
+          toolRecord,
+          toolArgs,
+          callerPpid,
+          callerCwd,
+          callerClientName
+        );
       }
 
       case "studio.project.history": {

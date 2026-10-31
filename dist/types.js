@@ -1,7 +1,8 @@
 /**
- * Core Domain & Interface Contracts for MCP Workbench Gateway Prototype v0.0.1
- * Enforces strict separation between Desired Config State, Actual Runtime State, and Aggregated Tool Registry.
+ * Core Domain & Interface Contracts for MCP Workbench Gateway Prototype v0.0.5
  */
+
+
 
 
 
@@ -12,7 +13,7 @@
 
 
 
-/** 2. Actual Runtime State (Held exclusively in Daemon ProcessPool & Reconciler) */
+/** 2. Actual Runtime State */
 
 
 
