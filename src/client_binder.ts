@@ -92,7 +92,7 @@ export class ClientAutoBinder {
       {
         clientId: "claude-code",
         displayName: "Claude Code CLI",
-        processKeywords: ["claude", "claude-code"],
+        processKeywords: ["claude-code", "claude"],
         defaultConfigCandidates: [path.join(home, ".claude.json")],
         defaultInstallDirs: [path.join(localAppData, "Programs", "claude-code")],
         configFormat: "json_mcpServers",
@@ -114,6 +114,25 @@ export class ClientAutoBinder {
         configFormat: "json_mcpServers",
         reloadBehavior: "hot_watch",
         portableConfigRelPath: "mcp_config.json",
+      },
+      {
+        clientId: "workbuddy",
+        displayName: "WorkBuddy AI",
+        processKeywords: ["WorkBuddyAI.exe", "WorkBuddyAI", "workbuddy", "codebuddy"],
+        defaultConfigCandidates: [
+          path.join(home, ".workbuddy-ai", "mcp.json"),
+          path.join(home, ".codebuddy", "mcp.json"),
+        ],
+        defaultInstallDirs: [
+          "D:\\workbuddy\\WorkBuddyAI",
+          path.join(localAppData, "Programs", "WorkBuddyAI"),
+          path.join(localAppData, "Programs", "WorkBuddy"),
+          path.join(localAppData, "Programs", "CodeBuddy"),
+          path.join(home, ".workbuddy-ai"),
+        ],
+        configFormat: "json_mcpServers",
+        reloadBehavior: "hot_watch",
+        portableConfigRelPath: "mcp.json",
       },
       {
         clientId: "cursor",
@@ -329,7 +348,7 @@ export class ClientAutoBinder {
         installBase,
         adapter.portableConfigRelPath
       );
-      if (fs.existsSync(portableCandidate) || fs.existsSync(installBase)) {
+      if (fs.existsSync(portableCandidate)) {
         return {
           installPath: installBase,
           configPath: portableCandidate,
@@ -362,19 +381,41 @@ export class ClientAutoBinder {
       // Check if process is currently running (used for both L3 discovery and write-back safety check)
       for (const proc of runningProcs) {
         const hay = `${proc.command} ${proc.args}`;
-        if (
-          adapter.processKeywords.some((kw) =>
-            hay.toLowerCase().includes(kw.toLowerCase())
-          )
-        ) {
-          detectedPid = proc.pid;
-          const derived = this.resolveConfigFromProcess(adapter, proc);
-          if (derived && derived.configPath) {
-            foundInstallPath = derived.installPath;
-            foundConfigPath = derived.configPath;
-            layer = "L3_RUNTIME_PROCESS";
+        const isMatched = adapter.processKeywords.some((kw) => {
+          const lowerKw = kw.toLowerCase();
+          const lowerCmd = proc.command.toLowerCase();
+          if (lowerCmd === lowerKw || (lowerCmd.endsWith(".exe") && lowerCmd.slice(0, -4) === lowerKw)) {
+            return true;
           }
-          break;
+          // If running via node/python/cmd/powershell: check script target
+          if (lowerCmd.startsWith("node") || lowerCmd.startsWith("python") || lowerCmd === "cmd.exe" || lowerCmd === "powershell.exe") {
+            const scriptTokenMatch = proc.args.match(/(?:^|\s)(?:["']?)([^"'\s]+?\.(?:js|mjs|ts|py|ps1|sh|cmd|bat))(?:["']?)(?:\s|$)/i);
+            if (scriptTokenMatch) {
+              const scriptName = path.basename(scriptTokenMatch[1]).toLowerCase();
+              if (scriptName.includes(lowerKw)) {
+                return true;
+              }
+            }
+          }
+          return false;
+        });
+
+        if (isMatched) {
+          const isDirectExe = adapter.processKeywords.some(
+            (kw) => proc.command.toLowerCase() === kw.toLowerCase()
+          );
+          if (!detectedPid || isDirectExe) {
+            detectedPid = proc.pid;
+            foundInstallPath = proc.executablePath ? path.dirname(proc.executablePath) : proc.cwd;
+            const derived = this.resolveConfigFromProcess(adapter, proc);
+            if (derived && derived.configPath) {
+              if (fs.existsSync(derived.configPath)) {
+                foundInstallPath = derived.installPath;
+                foundConfigPath = derived.configPath;
+                layer = "L3_RUNTIME_PROCESS";
+              }
+            }
+          }
         }
       }
 
@@ -383,21 +424,25 @@ export class ClientAutoBinder {
         for (const candidate of adapter.defaultConfigCandidates) {
           if (fs.existsSync(candidate)) {
             foundConfigPath = candidate;
-            layer = "L1_STANDARD_PATH";
+            layer = detectedPid !== null ? "L3_RUNTIME_PROCESS" : "L1_STANDARD_PATH";
             break;
           }
         }
       }
 
-      // Layer 2: Pre-provisioning for newly installed software
+      // Layer 2: Pre-provisioning for newly installed software or active running process
       if (!foundConfigPath) {
         for (const installDir of adapter.defaultInstallDirs) {
           if (fs.existsSync(installDir)) {
             foundInstallPath = installDir;
             foundConfigPath = adapter.defaultConfigCandidates[0];
-            layer = "L2_INSTALL_PREPROVISION";
+            layer = detectedPid !== null ? "L3_RUNTIME_PROCESS" : "L2_INSTALL_PREPROVISION";
             break;
           }
+        }
+        if (!foundConfigPath && detectedPid !== null && adapter.defaultConfigCandidates.length > 0) {
+          foundConfigPath = adapter.defaultConfigCandidates[0];
+          layer = "L3_RUNTIME_PROCESS";
         }
       }
 

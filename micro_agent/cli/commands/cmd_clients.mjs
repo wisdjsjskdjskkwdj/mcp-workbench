@@ -41,7 +41,7 @@ export async function handleScan(client) {
 export async function handleBind(client, args) {
   if (!args || args.length === 0 || !args[0]) {
     console.log(C.yellow + "用法: bind <客户端ID> [选项]" + C.reset);
-    console.log(C.gray + "支持的客户端: cursor, claude-code, claude-desktop, windsurf" + C.reset);
+    console.log(C.gray + "支持的客户端: cursor, claude-code, antigravity, workbuddy, windsurf, trae, continue, claude-desktop, vscode-cline, vscode-roo" + C.reset);
     console.log(C.gray + "可选参数:" + C.reset);
     console.log(C.gray + "  --mode=side_by_side   (共存模式，保留原配置中的其他 MCP 服务)" + C.reset);
     console.log(C.gray + "  --mode=exclusive      (独占接管模式，默认。原服务全部收编到 Workbench)" + C.reset);
