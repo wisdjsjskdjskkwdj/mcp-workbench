@@ -37,6 +37,17 @@ export class ProcessPool extends EventEmitter {
       windowsHide: true,
     });
 
+    child.on("error", (err) => {
+      this.registry.updateRuntimeState(config.id, {
+        phase: "failed",
+        lastError: `Process spawn/lifecycle error: ${err.message}`,
+      });
+    });
+
+    child.stdin.on("error", () => {
+      // Suppress unhandled EPIPE if child process terminates unexpectedly while writing
+    });
+
     const entry = {
       config,
       child,
@@ -114,11 +125,16 @@ export class ProcessPool extends EventEmitter {
     serverId,
     method,
     params = {},
-    timeoutMs = 8000
+    timeoutMs = Number(process.env.MCP_TOOL_TIMEOUT_MS) || 60000
   ) {
     const entry = this.processes.get(serverId);
     if (!entry) {
       throw new Error(`Downstream MCP Server '${serverId}' is not running.`);
+    }
+    if (!entry.child.stdin || !entry.child.stdin.writable || entry.child.killed) {
+      throw new Error(
+        `Downstream MCP Server '${serverId}' stdin is not writable or process is terminated.`
+      );
     }
     const id = entry.nextReqId++;
     const payload = {
@@ -137,7 +153,15 @@ export class ProcessPool extends EventEmitter {
       }, timeoutMs);
 
       entry.pendingRequests.set(id, { resolve, reject, timer });
-      entry.child.stdin.write(JSON.stringify(payload) + "\n");
+      try {
+        entry.child.stdin.write(JSON.stringify(payload) + "\n");
+      } catch (writeErr) {
+        clearTimeout(timer);
+        entry.pendingRequests.delete(id);
+        reject(
+          new Error(`Failed to write to server '${serverId}': ${writeErr?.message ?? String(writeErr)}`)
+        );
+      }
     });
   }
 
@@ -147,10 +171,12 @@ export class ProcessPool extends EventEmitter {
     params = {}
   ) {
     const entry = this.processes.get(serverId);
-    if (!entry) return;
-    entry.child.stdin.write(
-      JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n"
-    );
+    if (!entry || !entry.child.stdin || !entry.child.stdin.writable || entry.child.killed) return;
+    try {
+      entry.child.stdin.write(
+        JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n"
+      );
+    } catch {}
   }
 
   async stopServerProcess(serverId) {

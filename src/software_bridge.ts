@@ -133,6 +133,8 @@ export class SoftwareBridge {
     });
   }
 
+  private readonly bridgeQueues = new Map<string, Promise<unknown>>();
+
   public isBridgeServer(serverId: string): boolean {
     const cfg = this.registry.getDesiredServer(serverId);
     return (
@@ -146,7 +148,27 @@ export class SoftwareBridge {
     bridgeId: string,
     toolName: string,
     args: Record<string, unknown>,
-    timeoutMs = 8000
+    timeoutMs = Number(process.env.MCP_BRIDGE_TIMEOUT_MS) || 60000
+  ): Promise<unknown> {
+    const prevTask = this.bridgeQueues.get(bridgeId) ?? Promise.resolve();
+    const currentTask = (async () => {
+      try {
+        await prevTask;
+      } catch {
+        // Prevents a previous failed call from stalling future queued calls
+      }
+      return this.doInvokeBridgeTool(bridgeId, toolName, args, timeoutMs);
+    })();
+
+    this.bridgeQueues.set(bridgeId, currentTask.catch(() => {}));
+    return await currentTask;
+  }
+
+  private async doInvokeBridgeTool(
+    bridgeId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    timeoutMs: number
   ): Promise<unknown> {
     const session = this.sessions.get(bridgeId);
     if (!session || !session.sseRes) {
@@ -174,7 +196,17 @@ export class SoftwareBridge {
       }, timeoutMs);
 
       session.pendingCalls.set(callId, { resolve, reject, timer });
-      session.sseRes!.write(`event: invoke\ndata: ${JSON.stringify(payload)}\n\n`);
+      try {
+        session.sseRes!.write(`event: invoke\ndata: ${JSON.stringify(payload)}\n\n`);
+      } catch (writeErr: any) {
+        clearTimeout(timer);
+        session.pendingCalls.delete(callId);
+        reject(
+          new Error(
+            `Failed to dispatch bridge call to '${bridgeId}': ${writeErr?.message ?? String(writeErr)}`
+          )
+        );
+      }
     });
   }
 

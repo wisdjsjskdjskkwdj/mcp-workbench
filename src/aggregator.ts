@@ -312,47 +312,64 @@ export class McpAggregator {
     const startMs = Date.now();
     let result: unknown;
 
-    // Step 4: Dispatch by Server Driver Type
-    if (
-      this.openApiConnector &&
-      this.openApiConnector.isVirtualConnector(tool.serverId)
-    ) {
-      result = await this.openApiConnector.invokeVirtualEndpoint(
-        tool.serverId,
-        tool.originalName,
-        args
-      );
-    } else if (
-      this.softwareBridge &&
-      this.softwareBridge.isBridgeServer(tool.serverId)
-    ) {
-      result = await this.softwareBridge.invokeBridgeTool(
-        tool.serverId,
-        tool.originalName,
-        args
-      );
-    } else {
-      result = await this.processPool.sendRequest(tool.serverId, "tools/call", {
-        name: tool.originalName,
-        arguments: args,
-      });
-    }
+    try {
+      // Step 4: Dispatch by Server Driver Type
+      if (
+        this.openApiConnector &&
+        this.openApiConnector.isVirtualConnector(tool.serverId)
+      ) {
+        result = await this.openApiConnector.invokeVirtualEndpoint(
+          tool.serverId,
+          tool.originalName,
+          args
+        );
+      } else if (
+        this.softwareBridge &&
+        this.softwareBridge.isBridgeServer(tool.serverId)
+      ) {
+        result = await this.softwareBridge.invokeBridgeTool(
+          tool.serverId,
+          tool.originalName,
+          args
+        );
+      } else {
+        result = await this.processPool.sendRequest(tool.serverId, "tools/call", {
+          name: tool.originalName,
+          arguments: args,
+        });
+      }
 
-    // Step 5: Record execution in Flight Recorder
-    if (this.policyGuard) {
-      this.policyGuard.recordAudit({
-        callerPpid,
-        callerCwd,
-        serverId: tool.serverId,
-        toolName: tool.exposedName,
-        riskLevel,
-        decision,
-        reason: "Executed successfully",
-        durationMs: Date.now() - startMs,
-        argsPreview: JSON.stringify(args).slice(0, 200),
-      });
-    }
+      // Step 5: Record execution in Flight Recorder
+      if (this.policyGuard) {
+        this.policyGuard.recordAudit({
+          callerPpid,
+          callerCwd,
+          serverId: tool.serverId,
+          toolName: tool.exposedName,
+          riskLevel,
+          decision,
+          reason: "Executed successfully",
+          durationMs: Date.now() - startMs,
+          argsPreview: JSON.stringify(args).slice(0, 200),
+        });
+      }
 
-    return result;
+      return result;
+    } catch (err: any) {
+      if (this.policyGuard) {
+        this.policyGuard.recordAudit({
+          callerPpid,
+          callerCwd,
+          serverId: tool.serverId,
+          toolName: tool.exposedName,
+          riskLevel,
+          decision: "execution_error",
+          reason: `Execution failed: ${err?.message ?? String(err)}`,
+          durationMs: Date.now() - startMs,
+          argsPreview: JSON.stringify(args).slice(0, 200),
+        });
+      }
+      throw err;
+    }
   }
 }

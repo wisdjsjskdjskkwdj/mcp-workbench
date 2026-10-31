@@ -65,7 +65,8 @@ export class WorkbenchRegistry extends EventEmitter {
    * so File Watchers never observe half-written JSON.
    */
   public saveDesiredConfigAtomically(): void {
-    const tmpPath = `${this.configPath}.tmp.${process.pid}.${Date.now()}`;
+    const nonce = crypto.randomBytes(4).toString("hex");
+    const tmpPath = `${this.configPath}.tmp.${process.pid}.${Date.now()}.${nonce}`;
     const payload = JSON.stringify(this.desiredConfig, null, 2);
     this.lastSavedSha256 = this.computeSha256(payload);
     fs.writeFileSync(tmpPath, payload, { encoding: "utf-8", flag: "w" });

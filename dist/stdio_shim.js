@@ -204,6 +204,23 @@ export class StdioShim {
     });
   }
 
+  stdoutQueue = Promise.resolve();
+
+  safeWriteStdout(payload) {
+    const line = payload.trim() + "\n";
+    this.stdoutQueue = this.stdoutQueue
+      .then(() => {
+        return new Promise((resolve) => {
+          if (!process.stdout.write(line)) {
+            process.stdout.once("drain", resolve);
+          } else {
+            resolve();
+          }
+        });
+      })
+      .catch(() => {});
+  }
+
   async start() {
     const pendingLines = [];
     let ready = false;
@@ -284,7 +301,7 @@ export class StdioShim {
               .find((l) => l.startsWith("data: "));
             if (dataLine) {
               const jsonPayload = dataLine.slice("data: ".length).trim();
-              process.stdout.write(jsonPayload + "\n");
+              this.safeWriteStdout(jsonPayload);
             }
           }
         });
@@ -334,7 +351,7 @@ export class StdioShim {
             return;
           }
           if (res.statusCode === 200 && body.trim()) {
-            process.stdout.write(body.trim() + "\n");
+            this.safeWriteStdout(body);
             return;
           }
 
@@ -347,7 +364,7 @@ export class StdioShim {
                 if (errPayload.id === undefined || errPayload.id === null) {
                   errPayload.id = parsed.id ?? null;
                 }
-                process.stdout.write(JSON.stringify(errPayload) + "\n");
+                this.safeWriteStdout(JSON.stringify(errPayload));
                 return;
               }
             } catch {
@@ -364,7 +381,7 @@ export class StdioShim {
                 message: `MCP Gateway returned HTTP ${res.statusCode}: ${trimmed.slice(0, 500) || "No response body"}`,
               },
             };
-            process.stdout.write(JSON.stringify(fallbackRpcErr) + "\n");
+            this.safeWriteStdout(JSON.stringify(fallbackRpcErr));
           }
         });
       }
@@ -380,7 +397,7 @@ export class StdioShim {
           })
           .catch(() => {
             if (parsed.id !== undefined && parsed.id !== null) {
-              process.stdout.write(
+              this.safeWriteStdout(
                 JSON.stringify({
                   jsonrpc: "2.0",
                   id: parsed.id,
@@ -388,14 +405,14 @@ export class StdioShim {
                     code: -32000,
                     message: `StdioShim failed to reach Core Daemon: ${err.message}`,
                   },
-                }) + "\n"
+                })
               );
             }
           });
         return;
       }
       if (parsed.id !== undefined && parsed.id !== null) {
-        process.stdout.write(
+        this.safeWriteStdout(
           JSON.stringify({
             jsonrpc: "2.0",
             id: parsed.id,
@@ -403,7 +420,7 @@ export class StdioShim {
               code: -32000,
               message: `StdioShim failed to reach Core Daemon: ${err.message}`,
             },
-          }) + "\n"
+          })
         );
       }
     });
