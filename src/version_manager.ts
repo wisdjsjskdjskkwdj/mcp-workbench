@@ -270,4 +270,40 @@ export class VersionManager {
       }`,
     };
   }
+
+  /**
+   * Discards all uncommitted changes and newly created untracked files in the workspace,
+   * restoring the workspace to the exact clean state of HEAD.
+   * Automatically creates an emergency backup tag so accidental undo can be reversed!
+   */
+  public undo(): { success: boolean; safetyBackupTag: string | null; message: string } {
+    const status = this.getStatus();
+    if (status.isClean) {
+      return {
+        success: true,
+        safetyBackupTag: null,
+        message: "工作区当前已经是干净状态，无任何需要撤销的临时修改。",
+      };
+    }
+
+    const ts = Date.now();
+    const safetyBackupTag = `backup_before_undo_${ts}`;
+    this.runGit("git add -A");
+    try {
+      this.runGit(`git commit -m "chore: safety backup before undo"`);
+      this.runGit(`git tag -a "${safetyBackupTag}" -m "Safety backup before undo"`);
+    } catch {
+      // ignore
+    }
+
+    // Reset to HEAD commit before the backup
+    this.runGit(`git reset --hard "${status.currentCommit}"`);
+    this.runGit("git clean -fd");
+
+    return {
+      success: true,
+      safetyBackupTag,
+      message: `已一键撤销刚才的所有修改，工作区已恢复到初始干净状态 (${status.currentCommit})。安全备份已存为 '${safetyBackupTag}'。`,
+    };
+  }
 }

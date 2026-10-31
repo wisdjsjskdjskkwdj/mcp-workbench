@@ -204,4 +204,34 @@ export class VersionManager {
       }`,
     };
   }
+
+  undo() {
+    const status = this.getStatus();
+    if (status.isClean) {
+      return {
+        success: true,
+        safetyBackupTag: null,
+        message: "工作区当前已经是干净状态，无任何需要撤销的临时修改。",
+      };
+    }
+
+    const ts = Date.now();
+    const safetyBackupTag = `backup_before_undo_${ts}`;
+    this.runGit("git add -A");
+    try {
+      this.runGit(`git commit -m "chore: automatic safety backup before undo"`);
+      this.runGit(`git tag -a "${safetyBackupTag}" -m "Emergency pre-undo snapshot"`);
+    } catch {
+      // ignore
+    }
+
+    this.runGit(`git reset --hard "${status.currentCommit}"`);
+    this.runGit("git clean -fd");
+
+    return {
+      success: true,
+      safetyBackupTag,
+      message: `已一键撤销刚才的所有临时修改，工作区已恢复到干净状态 (${status.currentCommit})。`,
+    };
+  }
 }

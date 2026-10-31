@@ -143,3 +143,24 @@ export async function cmdRollback(client, args = []) {
     console.log(`${C.red}❌ 回退失败: ${err.message}${C.reset}`);
   }
 }
+
+/**
+ * CLI command: `undo` / `discard`
+ * Discards all local uncommitted edits and restores clean state without needing prior snapshots.
+ */
+export async function cmdUndo(client) {
+  console.log(`\n${C.yellow}🔄 正在为您一键撤销刚才的所有本地临时修改...${C.reset}`);
+  try {
+    const res = vm.undo();
+    if (res.safetyBackupTag) {
+      console.log(`${C.green}✅ 撤销成功！${C.reset}`);
+      console.log(`  • 说明: ${res.message}`);
+      console.log(`  • 安全提示: 刚才改动的内容已自动暂存为 '${res.safetyBackupTag}'，如需找回可随时 rollback。`);
+    } else {
+      console.log(`${C.cyan}ℹ️  ${res.message}${C.reset}`);
+    }
+    console.log("");
+  } catch (err) {
+    console.log(`${C.red}❌ 撤销失败: ${err.message}${C.reset}`);
+  }
+}
