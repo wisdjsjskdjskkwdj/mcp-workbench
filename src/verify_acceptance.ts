@@ -66,6 +66,21 @@ async function runVerification() {
   const rootDir = path.resolve(process.cwd());
   const port = 43115;
 
+  const initialLock = path.join(rootDir, ".workbench-daemon.lock.json");
+  if (fs.existsSync(initialLock)) {
+    try {
+      const prev = JSON.parse(fs.readFileSync(initialLock, "utf-8"));
+      if (prev && prev.pid) {
+        if (process.platform === "win32") {
+          try { execSync(`taskkill /F /PID ${prev.pid}`, { stdio: "ignore" }); } catch {}
+        } else {
+          try { process.kill(prev.pid, "SIGKILL"); } catch {}
+        }
+      }
+    } catch {}
+    try { fs.unlinkSync(initialLock); } catch {}
+  }
+
   console.log("=== [Step 1] Verifying Single-Instance Daemon Lock & Startup ===");
   const daemon1 = new WorkbenchDaemon(rootDir, port);
   const lockInfo = await daemon1.start();
@@ -782,7 +797,11 @@ async function runVerification() {
   if (fs.existsSync(lockFile)) {
     const spawnedLock = JSON.parse(fs.readFileSync(lockFile, "utf-8"));
     try {
-      process.kill(spawnedLock.pid, "SIGTERM");
+      if (process.platform === "win32") {
+        try { execSync(`taskkill /F /PID ${spawnedLock.pid}`, { stdio: "ignore" }); } catch {}
+      } else {
+        process.kill(spawnedLock.pid, "SIGTERM");
+      }
     } catch {
       // ignore
     }

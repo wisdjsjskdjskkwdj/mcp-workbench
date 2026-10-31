@@ -668,9 +668,28 @@ export class ClientAutoBinder {
     manualPath?: string,
     options: Record<string, boolean | string | undefined> = {}
   ): Promise<DiscoveredClientStatus> {
-    const adapter = this.adapters.get(clientId);
+    let adapter = this.adapters.get(clientId);
     if (!adapter) {
-      throw new Error(`Unknown client adapter '${clientId}'.`);
+      if (manualPath) {
+        const resolvedPath = path.resolve(manualPath);
+        const isDir = fs.existsSync(resolvedPath) && fs.statSync(resolvedPath).isDirectory();
+        const cfgPath = isDir ? path.join(resolvedPath, "mcp.json") : resolvedPath;
+        adapter = {
+          clientId,
+          displayName: `Custom (${clientId})`,
+          processKeywords: [clientId],
+          defaultConfigCandidates: [cfgPath],
+          defaultInstallDirs: [path.dirname(cfgPath)],
+          configFormat: "json_mcpServers",
+          reloadBehavior: "hot_watch",
+          portableConfigRelPath: path.basename(cfgPath),
+        };
+        this.adapters.set(clientId, adapter);
+      } else {
+        throw new Error(
+          `Unknown client adapter '${clientId}'. Provide --path=<config_or_dir> to bind manually.`
+        );
+      }
     }
 
     this.scanClients();
