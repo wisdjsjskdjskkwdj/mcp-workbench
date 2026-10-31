@@ -48,6 +48,11 @@ export class BuilderSandbox {
 
     return `import readline from "node:readline";
 
+// Safely divert user console.log/info/debug to stderr so stdout is strictly clean JSON-RPC
+console.log = (...args) => process.stderr.write(args.map(a => typeof a === "object" ? JSON.stringify(a) : String(a)).join(" ") + "\\n");
+console.info = console.log;
+console.debug = console.log;
+
 const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
 const TOOLS = ${JSON.stringify(toolMetaList, null, 2)};
 

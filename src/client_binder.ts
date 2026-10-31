@@ -855,6 +855,9 @@ export class ClientAutoBinder {
 
   public unbindClient(clientId: string): boolean {
     assertSafeIdentifier(clientId, "clientId");
+    if (!this.bindings.has(clientId)) {
+      this.scanClients();
+    }
     const bound = this.bindings.get(clientId);
     if (!bound || !bound.configPath) return false;
     if (bound.backupPath && fs.existsSync(bound.backupPath)) {

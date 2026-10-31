@@ -317,12 +317,24 @@ export class WorkbenchDaemon {
         try {
           const body = await this.readRequestBodyWithLimit(req, res);
           const parsed = JSON.parse(body);
+          const token = String(parsed.approval_token ?? "");
+          const action = String(parsed.action ?? "approve").toLowerCase();
+          if (action === "reject") {
+            const rejected = this.policyGuard.rejectPendingTokenWithAdminSecret(
+              token,
+              providedSecret,
+              parsed.reason ? String(parsed.reason) : undefined
+            );
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ rejected, approvalToken: token }));
+            return;
+          }
           const approved = this.policyGuard.approvePendingTokenWithAdminSecret(
-            String(parsed.approval_token ?? ""),
+            token,
             providedSecret
           );
           res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ approved, approvalToken: parsed.approval_token }));
+          res.end(JSON.stringify({ approved, approvalToken: token }));
         } catch (err: any) {
           if (err?.message === "PAYLOAD_TOO_LARGE") return;
           res.writeHead(403, { "Content-Type": "application/json" });

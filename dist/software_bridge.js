@@ -25,6 +25,9 @@ export class SoftwareBridge {
   registerPlugin(reg) {
     const existing = this.sessions.get(reg.bridgeId);
     if (existing) {
+      if (existing.heartbeatTimer) {
+        clearInterval(existing.heartbeatTimer);
+      }
       if (existing.sseRes) {
         try { existing.sseRes.end(); } catch {}
       }
@@ -82,6 +85,20 @@ export class SoftwareBridge {
     });
     session.sseRes = res;
 
+    // Heartbeat keepalive every 25 seconds to prevent idle socket dropouts
+    if (session.heartbeatTimer) clearInterval(session.heartbeatTimer);
+    session.heartbeatTimer = setInterval(() => {
+      if (session.sseRes === res) {
+        try {
+          res.write(": keepalive\n\n");
+        } catch {
+          if (session.heartbeatTimer) clearInterval(session.heartbeatTimer);
+        }
+      } else {
+        if (session.heartbeatTimer) clearInterval(session.heartbeatTimer);
+      }
+    }, 25000);
+
     res.on("error", () => {
       if (session.sseRes === res) {
         this.handlePluginDisconnect(bridgeId);
@@ -98,6 +115,10 @@ export class SoftwareBridge {
   handlePluginDisconnect(bridgeId) {
     const session = this.sessions.get(bridgeId);
     if (!session) return;
+    if (session.heartbeatTimer) {
+      clearInterval(session.heartbeatTimer);
+      session.heartbeatTimer = null;
+    }
     for (const [, pending] of session.pendingCalls) {
       clearTimeout(pending.timer);
       pending.reject(

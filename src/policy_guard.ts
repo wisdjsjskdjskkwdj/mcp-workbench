@@ -102,6 +102,39 @@ export class PolicyGuard {
     return true;
   }
 
+  /**
+   * Out-of-Band Human/GUI Rejection: allows an admin to actively reject/dismiss a pending approval request.
+   */
+  public rejectPendingTokenWithAdminSecret(
+    approvalToken: string,
+    providedAdminSecret: string,
+    reason = "Operation rejected by administrator"
+  ): boolean {
+    if (providedAdminSecret !== this.adminSecret) {
+      throw new Error(
+        "ADMIN_AUTH_FAILED: Destructive tool rejection requires the human/GUI Admin Secret via /admin/approve."
+      );
+    }
+    const rec = this.pendingApprovals.get(approvalToken);
+    if (!rec) {
+      return false;
+    }
+    this.pendingApprovals.delete(approvalToken);
+    this.approvedTokens.delete(approvalToken);
+    this.recordAudit({
+      callerPpid: null,
+      callerCwd: null,
+      serverId: "policy_guard",
+      toolName: rec.targetTool,
+      riskLevel: "destructive",
+      decision: "blocked_admin_rejected",
+      reason: `Approval token '${approvalToken}' rejected: ${reason}`,
+      durationMs: 0,
+      argsPreview: rec.argsPreview,
+    });
+    return true;
+  }
+
   public getAuditLogs(limit = 50): AuditLogEntry[] {
     return this.auditLog.slice(-limit);
   }

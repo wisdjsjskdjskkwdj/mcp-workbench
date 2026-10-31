@@ -144,8 +144,17 @@ export class OpenApiConnector {
         }
 
         let hasJsonBody = false;
-        const bodySchema =
-          op.requestBody?.content?.["application/json"]?.schema;
+        let bodySchema: any = null;
+        if (op.requestBody?.content) {
+          const contentEntries = Object.entries(op.requestBody.content);
+          const jsonEntry = contentEntries.find(([mime]) => {
+            const m = mime.toLowerCase();
+            return m.startsWith("application/json") || m === "*/*";
+          });
+          if (jsonEntry && (jsonEntry[1] as any)?.schema) {
+            bodySchema = (jsonEntry[1] as any).schema;
+          }
+        }
         if (bodySchema && bodySchema.properties) {
           hasJsonBody = true;
           for (const [bKey, bVal] of Object.entries(bodySchema.properties)) {

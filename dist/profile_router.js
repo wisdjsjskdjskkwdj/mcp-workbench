@@ -42,8 +42,10 @@ export class ContextProfileRouter {
     callerCwd,
     callerClientName) {
     if (callerCwd) {
+      const normCwd = callerCwd.replace(/\\/g, "/").toLowerCase();
       for (const [substr, profId] of this.cwdBindings.entries()) {
-        if (callerCwd.includes(substr) && this.profiles.has(profId)) {
+        const normSubstr = substr.replace(/\\/g, "/").toLowerCase();
+        if (normCwd.includes(normSubstr) && this.profiles.has(profId)) {
           return this.profiles.get(profId);
         }
       }
