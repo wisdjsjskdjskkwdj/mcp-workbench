@@ -61,7 +61,7 @@ export class StdioShim {
     if (orphanedPid !== null) {
       try {
         if (process.platform === "win32") {
-          execSync(`taskkill /F /PID ${orphanedPid}`, { stdio: "ignore" });
+          execSync(`taskkill /F /T /PID ${orphanedPid}`, { stdio: "ignore" });
         } else {
           process.kill(orphanedPid, "SIGKILL");
         }

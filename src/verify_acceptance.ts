@@ -72,7 +72,7 @@ async function runVerification() {
       const prev = JSON.parse(fs.readFileSync(initialLock, "utf-8"));
       if (prev && prev.pid) {
         if (process.platform === "win32") {
-          try { execSync(`taskkill /F /PID ${prev.pid}`, { stdio: "ignore" }); } catch {}
+          try { execSync(`taskkill /F /T /PID ${prev.pid}`, { stdio: "ignore" }); } catch {}
         } else {
           try { process.kill(prev.pid, "SIGKILL"); } catch {}
         }
@@ -798,7 +798,7 @@ async function runVerification() {
     const spawnedLock = JSON.parse(fs.readFileSync(lockFile, "utf-8"));
     try {
       if (process.platform === "win32") {
-        try { execSync(`taskkill /F /PID ${spawnedLock.pid}`, { stdio: "ignore" }); } catch {}
+        try { execSync(`taskkill /F /T /PID ${spawnedLock.pid}`, { stdio: "ignore" }); } catch {}
       } else {
         process.kill(spawnedLock.pid, "SIGTERM");
       }

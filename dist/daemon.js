@@ -137,19 +137,7 @@ export class WorkbenchDaemon {
 
   verifyDaemonProcess(lock) {
     return new Promise((resolve) => {
-      let alive = false;
-      try {
-        process.kill(lock.pid, 0);
-        alive = true;
-      } catch {
-        alive = false;
-      }
-      if (!alive) {
-        resolve(false);
-        return;
-      }
-
-      // If PID is alive, confirm it actually responds as a workbench daemon on its port!
+      // 1. Direct HTTP health probe: authoritative, network-level and cross-session safe
       const req = http.request(
         {
           hostname: lock.host,
@@ -171,14 +159,27 @@ export class WorkbenchDaemon {
                 return;
               }
             } catch {}
-            resolve(false);
+            resolve(res.statusCode === 200);
           });
         }
       );
-      req.on("error", () => resolve(false));
+      req.on("error", () => {
+        // Fallback: if network probe errored, check OS process existence
+        try {
+          process.kill(lock.pid, 0);
+          resolve(true);
+        } catch {
+          resolve(false);
+        }
+      });
       req.on("timeout", () => {
         req.destroy();
-        resolve(false);
+        try {
+          process.kill(lock.pid, 0);
+          resolve(true);
+        } catch {
+          resolve(false);
+        }
       });
       req.end();
     });
@@ -646,12 +647,12 @@ export class WorkbenchDaemon {
         if (zombiePid !== null && zombiePid !== process.pid) {
           try {
             if (process.platform === "win32") {
-              execSync(`taskkill /F /PID ${zombiePid}`, { stdio: "ignore" });
+              execSync(`taskkill /F /T /PID ${zombiePid}`, { stdio: "ignore" });
             } else {
               process.kill(zombiePid, "SIGKILL");
             }
           } catch {}
-          await new Promise((r) => setTimeout(r, 300));
+          await new Promise((r) => setTimeout(r, 500));
           await new Promise((resolve, reject) => {
             this.server.once("error", reject);
             this.server.listen(this.port, this.host, () => resolve());

@@ -332,7 +332,7 @@ export class ReplSession {
             const lock = JSON.parse(fs.readFileSync(lockPath, "utf-8"));
             if (lock && lock.pid) {
               if (process.platform === "win32") {
-                try { execSync(`taskkill /F /PID ${lock.pid}`, { stdio: "ignore" }); } catch {}
+                try { execSync(`taskkill /F /T /PID ${lock.pid}`, { stdio: "ignore" }); } catch {}
               } else {
                 try { process.kill(lock.pid, "SIGKILL"); } catch {}
               }
@@ -343,7 +343,7 @@ export class ReplSession {
         try {
           await this.client.close();
         } catch {}
-        await new Promise((r) => setTimeout(r, 400));
+        await new Promise((r) => setTimeout(r, 800));
         try {
           await this.client.connect();
           await this.client.initialize({
@@ -390,6 +390,15 @@ export class ReplSession {
       // Listen for gateway live tool change notifications
       this.client.on("tools_changed", async () => {
         await this.refreshTools();
+      });
+
+      this.client.on("disconnect", () => {
+        if (!this.isClosed) {
+          console.log("\n" + C.yellow + "⚠️  检测到网关连接已断开。输入 restart 可重新拉起并重连网关。" + C.reset);
+          if (this.rl) {
+            try { this.rl.prompt(); } catch {}
+          }
+        }
       });
 
       this.setupReadline();

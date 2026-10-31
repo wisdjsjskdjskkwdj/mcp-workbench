@@ -278,7 +278,13 @@ export class ClientAutoBinder {
       try {
         const raw = execSync(
           'powershell -NoProfile -Command "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress"',
-          { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true }
+          {
+            encoding: "utf-8",
+            stdio: ["ignore", "pipe", "ignore"],
+            windowsHide: true,
+            maxBuffer: 16 * 1024 * 1024,
+            timeout: 8000,
+          }
         );
         const parsed = JSON.parse(raw);
         const list = Array.isArray(parsed) ? parsed : [parsed];

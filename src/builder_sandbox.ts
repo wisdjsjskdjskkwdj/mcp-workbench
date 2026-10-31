@@ -212,7 +212,7 @@ rl.on("line", async (line) => {
     } finally {
       if (child.pid) {
         if (process.platform === "win32") {
-          try { execSync(`taskkill /F /PID ${child.pid}`, { stdio: "ignore" }); } catch {}
+          try { execSync(`taskkill /F /T /PID ${child.pid}`, { stdio: "ignore" }); } catch {}
         } else {
           try { child.kill("SIGKILL"); } catch {}
         }
