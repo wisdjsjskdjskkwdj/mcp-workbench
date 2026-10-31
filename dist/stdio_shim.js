@@ -73,6 +73,14 @@ export class StdioShim {
           } catch {
             // ignore
           }
+          for (let k = 0; k < 20; k++) {
+            await new Promise((r) => setTimeout(r, 100));
+            try {
+              process.kill(existing.pid, 0);
+            } catch {
+              break;
+            }
+          }
           try {
             fs.unlinkSync(this.lockPath);
           } catch {
@@ -116,7 +124,11 @@ export class StdioShim {
     const daemonScript = path.join(this.rootDir, "dist", "daemon.js");
     const child = spawn(process.execPath, [daemonScript], {
       cwd: this.rootDir,
-      env: { ...process.env, MCP_WORKBENCH_ROOT: this.rootDir },
+      env: {
+        ...process.env,
+        MCP_WORKBENCH_ROOT: this.rootDir,
+        MCP_WORKBENCH_PORT: process.env.MCP_WORKBENCH_PORT ?? "43110",
+      },
       detached: true,
       stdio: "ignore",
       windowsHide: true,
@@ -124,7 +136,7 @@ export class StdioShim {
     child.unref();
 
     // Poll until lockfile is written and /health responds
-    for (let i = 0; i < 50; i++) {
+    for (let i = 0; i < 120; i++) {
       await new Promise((r) => setTimeout(r, 100));
       if (fs.existsSync(this.lockPath)) {
         try {
@@ -144,14 +156,15 @@ export class StdioShim {
   }
 
   queryOrphanedDaemonPid() {
+    const targetPort = Number(process.env.MCP_WORKBENCH_PORT ?? 43110);
     return new Promise((resolve) => {
       const req = http.request(
         {
           hostname: "127.0.0.1",
-          port: 43110,
+          port: targetPort,
           path: "/health",
           method: "GET",
-          timeout: 400,
+          timeout: 1500,
         },
         (res) => {
           let body = "";
@@ -189,7 +202,7 @@ export class StdioShim {
           port: lock.port,
           path: "/health",
           method: "GET",
-          timeout: 400,
+          timeout: 1500,
         },
         (res) => {
           res.resume();

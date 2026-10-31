@@ -167,7 +167,7 @@ export class WorkbenchDaemon {
           port: lock.port,
           path: "/health",
           method: "GET",
-          timeout: 400,
+          timeout: 1500,
         },
         (res) => {
           let body = "";
@@ -303,15 +303,6 @@ export class WorkbenchDaemon {
         }
       }
     }
-
-    await this.aggregator.reconcileAll();
-    this.healthWatchdog.startWatchdog();
-
-    fs.watchFile(this.configPath, { interval: 250 }, () => {
-      if (this.registry.reloadDesiredConfigFromDisk()) {
-        void this.aggregator.reconcileAll();
-      }
-    });
 
     this.server = http.createServer(async (req, res) => {
       const url = new URL(req.url ?? "/", `http://${this.host}:${this.port}`);
@@ -625,7 +616,7 @@ export class WorkbenchDaemon {
         // Attempt to auto-heal: check if an orphaned workbench daemon is squatting on the port
         const zombiePid = await new Promise<number | null>((res) => {
           const req = http.request(
-            { hostname: this.host, port: this.port, path: "/health", method: "GET", timeout: 400 },
+            { hostname: this.host, port: this.port, path: "/health", method: "GET", timeout: 1500 },
             (resp) => {
               let body = "";
               resp.on("data", (chunk: Buffer) => { body += chunk.toString("utf-8"); });
@@ -666,6 +657,15 @@ export class WorkbenchDaemon {
         throw listenErr;
       }
     }
+
+    await this.aggregator.reconcileAll();
+    this.healthWatchdog.startWatchdog();
+
+    fs.watchFile(this.configPath, { interval: 250 }, () => {
+      if (this.registry.reloadDesiredConfigFromDisk()) {
+        void this.aggregator.reconcileAll();
+      }
+    });
 
     await this.acquireSingleInstanceLock();
     return JSON.parse(fs.readFileSync(this.lockPath, "utf-8")) as DaemonLockInfo;
