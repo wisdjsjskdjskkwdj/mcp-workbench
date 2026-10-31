@@ -1,4 +1,4 @@
-import type { ToolRecord } from "./types.js";
+import { assertSafeIdentifier, type ToolRecord } from "./types.js";
 import type { WorkbenchRegistry } from "./registry.js";
 
 export interface ContextProfileRule {
@@ -32,6 +32,7 @@ export class ContextProfileRouter {
   }
 
   public upsertProfile(rule: ContextProfileRule): ContextProfileRule {
+    assertSafeIdentifier(rule.profileId, "profileId");
     this.profiles.set(rule.profileId, rule);
     if (rule.matchWorkspaceSubstr) {
       this.cwdBindings.set(rule.matchWorkspaceSubstr, rule.profileId);

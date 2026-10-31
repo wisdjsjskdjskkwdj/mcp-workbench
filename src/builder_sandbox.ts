@@ -4,7 +4,7 @@ import { spawn, execSync } from "node:child_process";
 import readline from "node:readline";
 import type { WorkbenchRegistry } from "./registry.js";
 import type { McpAggregator } from "./aggregator.js";
-import type { JsonSchema, ToolRecord, DesiredServerConfig } from "./types.js";
+import { assertSafeIdentifier, type JsonSchema, type ToolRecord, type DesiredServerConfig } from "./types.js";
 
 export interface SandboxToolSpec {
   name: string;
@@ -220,15 +220,23 @@ rl.on("line", async (line) => {
     tools: SandboxToolSpec[],
     testCases: SandboxSelfTestCase[]
   ): Promise<Record<string, any>> {
-    if (!serverId || tools.length === 0) {
-      throw new Error("BuilderSandbox requires non-empty serverId and at least one tool.");
+    assertSafeIdentifier(serverId, "serverId");
+    if (!tools || tools.length === 0) {
+      throw new Error("BuilderSandbox requires at least one tool.");
+    }
+    for (const tool of tools) {
+      assertSafeIdentifier(tool.name, "tool.name");
     }
     if (testCases.length === 0) {
       throw new Error("BuilderSandbox requires at least one self_test_case to verify safety before mounting.");
     }
 
     fs.mkdirSync(this.sandboxDir, { recursive: true });
-    const scriptPath = path.join(this.sandboxDir, `${serverId}.mjs`);
+    const resolvedDir = path.resolve(this.sandboxDir);
+    const scriptPath = path.resolve(this.sandboxDir, `${serverId}.mjs`);
+    if (!scriptPath.startsWith(resolvedDir)) {
+      throw new Error(`PATH_TRAVERSAL_DETECTED: '${serverId}' escapes sandbox directory.`);
+    }
     const sourceCode = this.generateMcpServerSource(serverId, tools);
     fs.writeFileSync(scriptPath, sourceCode, "utf-8");
 

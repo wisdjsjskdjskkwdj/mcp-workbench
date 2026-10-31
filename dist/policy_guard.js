@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { assertSafeIdentifier } from "./types.js";
 
 
 
@@ -26,6 +27,22 @@ export class PolicyGuard {
   }
 
   setPolicyRule(rule) {
+    assertSafeIdentifier(rule.ruleId, "ruleId");
+    if (rule.denyParamRegex) {
+      if (rule.denyParamRegex.length > 512) {
+        throw new Error("UNSAFE_REGEX: denyParamRegex exceeds maximum allowed length of 512 characters.");
+      }
+      if (/\([^\)]*[\+\*][^\)]*\)[\+\*\{]/.test(rule.denyParamRegex)) {
+        throw new Error(
+          "UNSAFE_REGEX: Potential ReDoS vulnerability detected (nested quantifiers are prohibited)."
+        );
+      }
+      try {
+        new RegExp(rule.denyParamRegex, "i");
+      } catch (err) {
+        throw new Error(`INVALID_REGEX: Invalid regular expression syntax: ${err.message}`);
+      }
+    }
     this.rules.set(rule.ruleId, rule);
     return rule;
   }
@@ -97,8 +114,16 @@ export class PolicyGuard {
     // Pass 1: Evaluate ALL parameter regex fences first (never consume approval token if regex fails)
     for (const rule of matchingRules) {
       if (rule.denyParamRegex) {
-        const regex = new RegExp(rule.denyParamRegex, "i");
-        if (regex.test(serializedArgs)) {
+        let matched = false;
+        try {
+          const regex = new RegExp(rule.denyParamRegex, "i");
+          const testSlice =
+            serializedArgs.length > 8192 ? serializedArgs.slice(0, 8192) : serializedArgs;
+          matched = regex.test(testSlice);
+        } catch {
+          matched = false;
+        }
+        if (matched) {
           this.recordAudit({
             callerPpid,
             callerCwd,

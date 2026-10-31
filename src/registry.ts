@@ -3,12 +3,13 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
-import type {
-  WorkbenchDesiredConfig,
-  DesiredServerConfig,
-  ActualServerRuntimeState,
-  ToolRecord,
-  JsonSchema,
+import {
+  assertSafeIdentifier,
+  type WorkbenchDesiredConfig,
+  type DesiredServerConfig,
+  type ActualServerRuntimeState,
+  type ToolRecord,
+  type JsonSchema,
 } from "./types.js";
 
 /**
@@ -99,6 +100,7 @@ export class WorkbenchRegistry extends EventEmitter {
   }
 
   public upsertDesiredServer(config: DesiredServerConfig): void {
+    assertSafeIdentifier(config.id, "serverId");
     this.desiredConfig.servers[config.id] = config;
     if (!this.runtimeStates.has(config.id)) {
       this.runtimeStates.set(config.id, {
@@ -118,6 +120,7 @@ export class WorkbenchRegistry extends EventEmitter {
   }
 
   public removeDesiredServer(serverId: string): boolean {
+    assertSafeIdentifier(serverId, "serverId");
     if (!this.desiredConfig.servers[serverId]) return false;
     delete this.desiredConfig.servers[serverId];
     this.clearServerTools(serverId);

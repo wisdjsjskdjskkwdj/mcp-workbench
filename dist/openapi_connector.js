@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
 import https from "node:https";
+import { assertSafeIdentifier } from "./types.js";
 
 
 
@@ -25,7 +26,13 @@ export class OpenApiConnector {
   }
 
   getSpecFilePath(connectorId) {
-    return path.join(this.storageDir, `${connectorId}.json`);
+    assertSafeIdentifier(connectorId, "connectorId");
+    const filePath = path.resolve(this.storageDir, `${connectorId}.json`);
+    const resolvedDir = path.resolve(this.storageDir);
+    if (!filePath.startsWith(resolvedDir)) {
+      throw new Error(`PATH_TRAVERSAL_DETECTED: '${connectorId}' escapes storage directory.`);
+    }
+    return filePath;
   }
 
   importOpenApiSpec(
@@ -34,6 +41,7 @@ export class OpenApiConnector {
     options = {},
     persistToDisk = true
   ) {
+    assertSafeIdentifier(connectorId, "connectorId");
     const baseUrl = String(
       options.baseUrl ?? spec.servers?.[0]?.url ?? "http://127.0.0.1:80"
     ).replace(/\/+$/, "");
@@ -308,6 +316,24 @@ export class OpenApiConnector {
     headers,
     body,
     timeoutMs = 30000) {
+    const proto = urlObj.protocol.toLowerCase();
+    if (proto !== "http:" && proto !== "https:") {
+      return Promise.reject(new Error(`SSRF_BLOCKED: Unsupported protocol '${proto}'`));
+    }
+    const host = urlObj.hostname.toLowerCase();
+    if (
+      host === "169.254.169.254" ||
+      host.startsWith("169.254.") ||
+      host === "metadata.google.internal" ||
+      host === "instance-data" ||
+      host === "0.0.0.0" ||
+      host === "[fd00:ec2::254]"
+    ) {
+      return Promise.reject(
+        new Error(`SSRF_BLOCKED: Access to instance metadata / link-local address '${host}' is prohibited.`)
+      );
+    }
+
     const lib = urlObj.protocol === "https:" ? https : http;
     return new Promise((resolve, reject) => {
       const req = lib.request(

@@ -1,6 +1,8 @@
 
 
 
+import { assertSafeIdentifier } from "./types.js";
+
 /**
  * Module 2 (v0.0.5): Multi-Dimensional Context Profile Router (`ContextProfileRouter`).
  * Fixes v0.0.4 isolation leak by enforcing Profile boundaries across:
@@ -24,6 +26,7 @@ export class ContextProfileRouter {
   }
 
   upsertProfile(rule) {
+    assertSafeIdentifier(rule.profileId, "profileId");
     this.profiles.set(rule.profileId, rule);
     if (rule.matchWorkspaceSubstr) {
       this.cwdBindings.set(rule.matchWorkspaceSubstr, rule.profileId);

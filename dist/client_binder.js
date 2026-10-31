@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { execSync } from "node:child_process";
+import { assertSafeIdentifier } from "./types.js";
 
 
 
@@ -628,6 +629,7 @@ export class ClientAutoBinder {
     manualPath,
     options = {}
   ) {
+    assertSafeIdentifier(clientId, "clientId");
     let adapter = this.adapters.get(clientId);
     if (!adapter) {
       if (manualPath) {
@@ -800,6 +802,7 @@ export class ClientAutoBinder {
   }
 
   unbindClient(clientId) {
+    assertSafeIdentifier(clientId, "clientId");
     const bound = this.bindings.get(clientId);
     if (!bound || !bound.configPath) return false;
     if (bound.backupPath && fs.existsSync(bound.backupPath)) {

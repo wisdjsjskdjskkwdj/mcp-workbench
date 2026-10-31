@@ -3,6 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
+import { assertSafeIdentifier } from "./types.js";
 
 /**
  * State & Tool Registry with Atomic Persistence.
@@ -92,6 +93,7 @@ export class WorkbenchRegistry extends EventEmitter {
   }
 
   upsertDesiredServer(config) {
+    assertSafeIdentifier(config.id, "serverId");
     this.desiredConfig.servers[config.id] = config;
     if (!this.runtimeStates.has(config.id)) {
       this.runtimeStates.set(config.id, {
@@ -111,6 +113,7 @@ export class WorkbenchRegistry extends EventEmitter {
   }
 
   removeDesiredServer(serverId) {
+    assertSafeIdentifier(serverId, "serverId");
     if (!this.desiredConfig.servers[serverId]) return false;
     delete this.desiredConfig.servers[serverId];
     this.clearServerTools(serverId);

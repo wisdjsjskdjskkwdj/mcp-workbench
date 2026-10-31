@@ -107,6 +107,12 @@ export class SoftwareBridge {
     });
     session.sseRes = res;
 
+    res.on("error", () => {
+      if (session.sseRes === res) {
+        this.handlePluginDisconnect(bridgeId);
+      }
+    });
+
     req.on("close", () => {
       if (session.sseRes === res) {
         this.handlePluginDisconnect(bridgeId);

@@ -184,7 +184,20 @@ export class ProcessPool extends EventEmitter {
     if (!entry) return;
     entry.stoppingIntentionally = true;
     return new Promise((resolve) => {
-      entry.child.once("exit", () => resolve());
+      if (entry.child.killed || entry.child.exitCode !== null) {
+        this.processes.delete(serverId);
+        resolve();
+        return;
+      }
+      const exitTimer = setTimeout(() => {
+        this.processes.delete(serverId);
+        resolve();
+      }, 2000);
+      entry.child.once("exit", () => {
+        clearTimeout(exitTimer);
+        this.processes.delete(serverId);
+        resolve();
+      });
       if (process.platform === "win32" && entry.child.pid) {
         try {
           execSync(`taskkill /F /T /PID ${entry.child.pid}`, { stdio: "ignore" });
@@ -196,7 +209,7 @@ export class ProcessPool extends EventEmitter {
         setTimeout(() => {
           if (!entry.child.killed) entry.child.kill("SIGKILL");
           resolve();
-        }, 1500);
+        }, 1000);
       }
     });
   }

@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
 
@@ -6,19 +6,27 @@ import fs from "node:fs";
  * Project Version & Rollback Manager (v0.0.3).
  * Provides Git-backed local atomic snapshotting, history audit, diff inspection,
  * and safe non-destructive rollback with automatic pre-revert safety checkpoints.
+ * Hardened: Uses spawnSync with strict array arguments to completely eliminate Command Injection.
  */
 export class VersionManager {
   constructor(rootDir = process.cwd()) {
     this.rootDir = path.resolve(rootDir);
   }
 
-  runGit(command) {
-    return execSync(command, {
+  runGit(args) {
+    const res = spawnSync("git", args, {
       cwd: this.rootDir,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
-    }).trim();
+    });
+    if (res.error) {
+      throw res.error;
+    }
+    if (res.status !== 0) {
+      throw new Error(res.stderr ? res.stderr.trim() : `Git exited with code ${res.status}`);
+    }
+    return (res.stdout ?? "").trim();
   }
 
   isRepositoryInitialized() {
@@ -28,9 +36,9 @@ export class VersionManager {
 
   getStatus() {
     try {
-      const branch = this.runGit("git branch --show-current") || "HEAD";
-      const currentCommit = this.runGit("git rev-parse --short HEAD") || "unknown";
-      const rawStatus = this.runGit("git status --porcelain");
+      const branch = this.runGit(["branch", "--show-current"]) || "HEAD";
+      const currentCommit = this.runGit(["rev-parse", "--short", "HEAD"]) || "unknown";
+      const rawStatus = this.runGit(["status", "--porcelain"]);
 
       const modifiedFiles = [];
       const untrackedFiles = [];
@@ -73,11 +81,15 @@ export class VersionManager {
 
   listHistory(limit = 20) {
     try {
-      const currentHead = this.runGit("git rev-parse HEAD");
+      const currentHead = this.runGit(["rev-parse", "HEAD"]);
       const format = "%H%x09%h%x09%an%x09%ad%x09%s%x09%d";
-      const raw = this.runGit(
-        `git log -n ${limit} --pretty=format:"${format}" --date=format:"%Y-%m-%d %H:%M:%S"`
-      );
+      const raw = this.runGit([
+        "log",
+        "-n",
+        String(limit),
+        `--pretty=format:${format}`,
+        "--date=format:%Y-%m-%d %H:%M:%S",
+      ]);
       if (!raw) return [];
 
       const results = [];
@@ -126,22 +138,22 @@ export class VersionManager {
       .replace("T", "_");
     const tagName = `snapshot-${timestamp}-${cleanName}`;
 
-    this.runGit("git add -A");
+    this.runGit(["add", "-A"]);
 
     const commitMsg = description
       ? `snapshot(${cleanName}): ${description}`
       : `snapshot(${cleanName}): Checkpoint captured at ${new Date().toLocaleString()}`;
     
     try {
-      this.runGit(`git commit -m "${commitMsg.replace(/"/g, '\\"')}"`);
+      this.runGit(["commit", "-m", commitMsg]);
     } catch {
       // Nothing new to commit, create an annotated tag on current HEAD
     }
 
-    const commitHash = this.runGit("git rev-parse HEAD");
-    const shortHash = this.runGit("git rev-parse --short HEAD");
+    const commitHash = this.runGit(["rev-parse", "HEAD"]);
+    const shortHash = this.runGit(["rev-parse", "--short", "HEAD"]);
 
-    this.runGit(`git tag -a "${tagName}" -m "${commitMsg.replace(/"/g, '\\"')}"`);
+    this.runGit(["tag", "-a", tagName, "-m", commitMsg]);
 
     return {
       success: true,
@@ -156,8 +168,8 @@ export class VersionManager {
 
   getDiff(target = "HEAD") {
     try {
-      const stat = this.runGit(`git diff ${target} --stat`);
-      const diff = this.runGit(`git diff ${target}`);
+      const stat = this.runGit(["diff", target, "--stat"]);
+      const diff = this.runGit(["diff", target]);
       return { stat, diff };
     } catch (err) {
       return { stat: "", diff: `Error inspecting diff: ${err.message}` };
@@ -172,7 +184,7 @@ export class VersionManager {
 
     let resolvedCommit = "";
     try {
-      resolvedCommit = this.runGit(`git rev-parse --verify "${cleanTarget}^{commit}"`);
+      resolvedCommit = this.runGit(["rev-parse", "--verify", `${cleanTarget}^{commit}`]);
     } catch {
       throw new Error(`Target '${cleanTarget}' was not found in git history or snapshot tags.`);
     }
@@ -183,16 +195,16 @@ export class VersionManager {
     if (!status.isClean && safetyBackup) {
       const ts = Date.now();
       safetyBackupTag = `backup_before_rollback_${ts}`;
-      this.runGit("git add -A");
+      this.runGit(["add", "-A"]);
       try {
-        this.runGit(`git commit -m "chore: automatic safety backup before rollback to ${cleanTarget}"`);
-        this.runGit(`git tag -a "${safetyBackupTag}" -m "Emergency pre-rollback snapshot"`);
+        this.runGit(["commit", "-m", `chore: automatic safety backup before rollback to ${cleanTarget}`]);
+        this.runGit(["tag", "-a", safetyBackupTag, "-m", "Emergency pre-rollback snapshot"]);
       } catch {
         // ignore
       }
     }
 
-    this.runGit(`git reset --hard "${resolvedCommit}"`);
+    this.runGit(["reset", "--hard", resolvedCommit]);
 
     return {
       success: true,
@@ -217,21 +229,21 @@ export class VersionManager {
 
     const ts = Date.now();
     const safetyBackupTag = `backup_before_undo_${ts}`;
-    this.runGit("git add -A");
+    this.runGit(["add", "-A"]);
     try {
-      this.runGit(`git commit -m "chore: automatic safety backup before undo"`);
-      this.runGit(`git tag -a "${safetyBackupTag}" -m "Emergency pre-undo snapshot"`);
+      this.runGit(["commit", "-m", "chore: safety backup before undo"]);
+      this.runGit(["tag", "-a", safetyBackupTag, "-m", "Safety backup before undo"]);
     } catch {
       // ignore
     }
 
-    this.runGit(`git reset --hard "${status.currentCommit}"`);
-    this.runGit("git clean -fd");
+    this.runGit(["reset", "--hard", status.currentCommit]);
+    this.runGit(["clean", "-fd"]);
 
     return {
       success: true,
       safetyBackupTag,
-      message: `已一键撤销刚才的所有临时修改，工作区已恢复到干净状态 (${status.currentCommit})。`,
+      message: `已一键撤销刚才的所有修改，工作区已恢复到初始干净状态 (${status.currentCommit})。安全备份已存为 '${safetyBackupTag}'。`,
     };
   }
 }

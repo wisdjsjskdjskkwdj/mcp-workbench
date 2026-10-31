@@ -100,9 +100,16 @@ export class WorkbenchDaemon {
       "broadcastNotification",
       (notification) => {
         this.notificationLog.push(notification);
+        if (this.notificationLog.length > 500) {
+          this.notificationLog.shift();
+        }
         const frame = `event: message\ndata: ${JSON.stringify(notification)}\n\n`;
-        for (const client of this.sseClients) {
-          client.write(frame);
+        for (const client of Array.from(this.sseClients)) {
+          try {
+            client.write(frame);
+          } catch {
+            this.sseClients.delete(client);
+          }
         }
       }
     );
@@ -418,6 +425,9 @@ export class WorkbenchDaemon {
           Connection: "keep-alive",
         });
         this.sseClients.add(res);
+        res.on("error", () => {
+          this.sseClients.delete(res);
+        });
         req.on("close", () => {
           this.sseClients.delete(res);
         });

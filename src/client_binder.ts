@@ -4,7 +4,7 @@ import os from "node:os";
 import { execSync } from "node:child_process";
 import type { WorkbenchRegistry } from "./registry.js";
 import type { McpAggregator } from "./aggregator.js";
-import type { DesiredServerConfig } from "./types.js";
+import { assertSafeIdentifier, type DesiredServerConfig } from "./types.js";
 
 export interface ClientAdapterRecipe {
   clientId: string;
@@ -681,6 +681,7 @@ export class ClientAutoBinder {
     manualPath?: string,
     options: Record<string, boolean | string | undefined> = {}
   ): Promise<DiscoveredClientStatus> {
+    assertSafeIdentifier(clientId, "clientId");
     let adapter = this.adapters.get(clientId);
     if (!adapter) {
       if (manualPath) {
@@ -853,6 +854,7 @@ export class ClientAutoBinder {
   }
 
   public unbindClient(clientId: string): boolean {
+    assertSafeIdentifier(clientId, "clientId");
     const bound = this.bindings.get(clientId);
     if (!bound || !bound.configPath) return false;
     if (bound.backupPath && fs.existsSync(bound.backupPath)) {
