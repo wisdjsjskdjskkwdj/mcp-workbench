@@ -332,7 +332,13 @@ export class WorkbenchDaemon {
         return;
       }
 
-      // 1b. Embedded Modern Web Dashboard (`GET /ui`)
+      // 1b. Embedded Modern Web Dashboard (`GET /ui`, `GET /`, `GET /dashboard`)
+      if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/dashboard")) {
+        res.writeHead(302, { Location: "/ui" });
+        res.end();
+        return;
+      }
+
       if (req.method === "GET" && url.pathname === "/ui") {
         const lockInfo = {
           pid: process.pid,
@@ -469,6 +475,14 @@ export class WorkbenchDaemon {
           await this.stop();
           process.exit(0);
         }, 100);
+        return;
+      }
+
+      // Graceful browser redirect: if a human opens `/mcp` directly in a browser
+      const acceptHeader = String(req.headers["accept"] ?? "");
+      if (req.method === "GET" && url.pathname === "/mcp" && acceptHeader.includes("text/html")) {
+        res.writeHead(302, { Location: "/ui" });
+        res.end();
         return;
       }
 

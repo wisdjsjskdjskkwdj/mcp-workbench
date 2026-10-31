@@ -32,7 +32,8 @@ export const BANNER = `
 ${C.cyan}${C.bold}========================================================================${C.reset}
 ${C.cyan}${C.bold}   🛠️   MCP Workbench - Micro-Agent CLI Test Suite & Gateway Studio     ${C.reset}
 ${C.cyan}${C.bold}========================================================================${C.reset}
-  ${C.gray}• 单入口网关:${C.reset}  ${C.green}http://127.0.0.1:43110/mcp${C.reset}
+  ${C.gray}• Web 仪表盘:${C.reset}  ${C.cyan}${C.bold}http://127.0.0.1:43110/ui${C.reset} ${C.gray}(浏览器直接访问查看状态与审批)${C.reset}
+  ${C.gray}• 单入口网关:${C.reset}  ${C.green}http://127.0.0.1:43110/mcp${C.reset} ${C.gray}(供 AI 客户端/StdioShim 挂载)${C.reset}
   ${C.gray}• 运行模式:${C.reset}    ${C.magenta}纯本地测试模式 (无外部 LLM API 依赖 / 零 Token 消耗)${C.reset}
   ${C.gray}• 快速帮助:${C.reset}    输入 ${C.bold}${C.yellow}help${C.reset} 查看指令列表，输入 ${C.bold}${C.yellow}exit${C.reset} 或 ${C.bold}${C.yellow}quit${C.reset} 退出控制台
 ${C.cyan}${C.bold}------------------------------------------------------------------------${C.reset}
