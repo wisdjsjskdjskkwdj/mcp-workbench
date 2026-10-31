@@ -208,6 +208,47 @@ export class WorkbenchDaemon {
     });
   }
 
+  private safeCompare(a: string, b: string): boolean {
+    if (typeof a !== "string" || typeof b !== "string") return false;
+    const bufA = Buffer.from(a);
+    const bufB = Buffer.from(b);
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+  }
+
+  private readRequestBodyWithLimit(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    maxBytes = (Number(process.env.MCP_MAX_BODY_MB) || 64) * 1024 * 1024
+  ): Promise<string> {
+    return new Promise((resolve, reject) => {
+      let received = 0;
+      let body = "";
+      req.on("data", (chunk: Buffer) => {
+        received += chunk.length;
+        if (received > maxBytes) {
+          res.writeHead(413, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: null,
+              error: {
+                code: -32600,
+                message: `Payload Too Large: Exceeded dynamic limit of ${maxBytes / 1024 / 1024}MB. Adjust via MCP_MAX_BODY_MB.`,
+              },
+            })
+          );
+          req.destroy();
+          reject(new Error("PAYLOAD_TOO_LARGE"));
+          return;
+        }
+        body += chunk.toString("utf-8");
+      });
+      req.on("end", () => resolve(body));
+      req.on("error", reject);
+    });
+  }
+
   public async start(): Promise<DaemonLockInfo> {
     if (fs.existsSync(this.lockPath)) {
       try {
@@ -266,9 +307,8 @@ export class WorkbenchDaemon {
         const providedSecret = String(
           req.headers["x-workbench-admin-secret"] ?? ""
         );
-        let body = "";
-        for await (const chunk of req) body += chunk;
         try {
+          const body = await this.readRequestBodyWithLimit(req, res);
           const parsed = JSON.parse(body);
           const approved = this.policyGuard.approvePendingTokenWithAdminSecret(
             String(parsed.approval_token ?? ""),
@@ -276,7 +316,8 @@ export class WorkbenchDaemon {
           );
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ approved, approvalToken: parsed.approval_token }));
-        } catch (err) {
+        } catch (err: any) {
+          if (err?.message === "PAYLOAD_TOO_LARGE") return;
           res.writeHead(403, { "Content-Type": "application/json" });
           res.end(
             JSON.stringify({
@@ -291,7 +332,7 @@ export class WorkbenchDaemon {
       if (req.method === "POST" && url.pathname === "/admin/restart") {
         const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
         const authHeader = String(req.headers["authorization"] ?? "");
-        if (providedSecret !== this.adminSecret && authHeader !== `Bearer ${this.token}`) {
+        if (!this.safeCompare(providedSecret, this.adminSecret) && !this.safeCompare(authHeader, `Bearer ${this.token}`)) {
           res.writeHead(403, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or Token" }));
           return;
@@ -307,7 +348,7 @@ export class WorkbenchDaemon {
 
       // Verify Bearer token for `/mcp` and `/bridge/*`
       const authHeader = req.headers["authorization"] ?? "";
-      if (authHeader !== `Bearer ${this.token}`) {
+      if (!this.safeCompare(authHeader, `Bearer ${this.token}`)) {
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({ error: "Unauthorized: Invalid Daemon Bearer Token" })
@@ -317,18 +358,23 @@ export class WorkbenchDaemon {
 
       // 3. Host Software Reverse IPC Bridge Endpoints (`/bridge/register`, `/bridge/stream`, `/bridge/callback`)
       if (req.method === "POST" && url.pathname === "/bridge/register") {
-        let body = "";
-        for await (const chunk of req) body += chunk;
-        const reg = JSON.parse(body);
-        const tools = this.softwareBridge.registerPlugin(reg);
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(
-          JSON.stringify({
-            status: "bridge_registered",
-            bridgeId: reg.bridgeId,
-            toolCount: tools.length,
-          })
-        );
+        try {
+          const body = await this.readRequestBodyWithLimit(req, res);
+          const reg = JSON.parse(body);
+          const tools = this.softwareBridge.registerPlugin(reg);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              status: "bridge_registered",
+              bridgeId: reg.bridgeId,
+              toolCount: tools.length,
+            })
+          );
+        } catch (err: any) {
+          if (err?.message === "PAYLOAD_TOO_LARGE") return;
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: `Invalid bridge registration: ${err.message}` }));
+        }
         return;
       }
 
@@ -339,17 +385,22 @@ export class WorkbenchDaemon {
       }
 
       if (req.method === "POST" && url.pathname === "/bridge/callback") {
-        let body = "";
-        for await (const chunk of req) body += chunk;
-        const cb = JSON.parse(body);
-        const ok = this.softwareBridge.submitBridgeCallback(
-          String(cb.bridgeId),
-          String(cb.callId),
-          cb.result,
-          cb.error
-        );
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok }));
+        try {
+          const body = await this.readRequestBodyWithLimit(req, res);
+          const cb = JSON.parse(body);
+          const ok = this.softwareBridge.submitBridgeCallback(
+            String(cb.bridgeId),
+            String(cb.callId),
+            cb.result,
+            cb.error
+          );
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok }));
+        } catch (err: any) {
+          if (err?.message === "PAYLOAD_TOO_LARGE") return;
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: `Invalid bridge callback: ${err.message}` }));
+        }
         return;
       }
 
@@ -382,9 +433,14 @@ export class WorkbenchDaemon {
 
       // 5. Streamable HTTP MCP Request Endpoint (`POST /mcp`)
       if (req.method === "POST" && url.pathname === "/mcp") {
-        let body = "";
-        for await (const chunk of req) {
-          body += chunk;
+        let body: string;
+        try {
+          body = await this.readRequestBodyWithLimit(req, res);
+        } catch (err: any) {
+          if (err?.message === "PAYLOAD_TOO_LARGE") return;
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: `Failed to read request: ${err.message}` }));
+          return;
         }
         try {
           const rpcReq = JSON.parse(body) as JsonRpcRequest;

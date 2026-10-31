@@ -18,6 +18,15 @@ import { execSync } from "node:child_process";
  * 2. Protects against Write-Back Overwrite Race on `exit_overwrite` clients when they are currently running.
  * 3. Prevents Takeover Blackout by enabling and reconciling runnable imported MCP servers immediately.
  */
+export function parseLooseJson(raw) {
+  const strippedComments = raw.replace(
+    /\\"|"(?:\\"|[^"])*"|(\/\/.*|\/\*[\s\S]*?\*\/)/g,
+    (m, g) => (g ? "" : m)
+  );
+  const strippedCommas = strippedComments.replace(/,\s*([}\]])/g, "$1");
+  return JSON.parse(strippedCommas);
+}
+
 export class ClientAutoBinder {
 
 
@@ -401,7 +410,7 @@ export class ClientAutoBinder {
       if (foundConfigPath && fs.existsSync(foundConfigPath)) {
         try {
           const raw = fs.readFileSync(foundConfigPath, "utf-8");
-          const parsed = JSON.parse(raw);
+          const parsed = parseLooseJson(raw);
           const srvMap = parsed?.mcpServers || parsed?.mcp_servers;
           if (srvMap && typeof srvMap === "object") {
             importedServers = Object.keys(srvMap).filter((k) => k !== "mcp-workbench");
@@ -487,7 +496,7 @@ export class ClientAutoBinder {
         const raw = fs.readFileSync(filePath, "utf-8");
         if (!raw.includes('"mcpServers"') && !raw.includes('"mcp_servers"')) return;
 
-        const parsed = JSON.parse(raw);
+        const parsed = parseLooseJson(raw);
         const mcpServers = parsed.mcpServers || parsed.mcp_servers;
         if (mcpServers && typeof mcpServers === "object" && !Array.isArray(mcpServers)) {
           const parentDir = path.dirname(filePath);
@@ -712,7 +721,7 @@ export class ClientAutoBinder {
         fs.writeFileSync(backupPath, rawContent, "utf-8");
       }
       try {
-        rootObj = JSON.parse(rawContent);
+        rootObj = parseLooseJson(rawContent);
       } catch {
         rootObj = {};
       }

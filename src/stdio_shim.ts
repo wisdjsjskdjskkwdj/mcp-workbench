@@ -336,6 +336,36 @@ export class StdioShim {
           }
           if (res.statusCode === 200 && body.trim()) {
             process.stdout.write(body.trim() + "\n");
+            return;
+          }
+
+          // Resilient Protocol Defense: Prevent AI Client from hanging indefinitely on non-200 responses
+          const trimmed = body.trim();
+          if (trimmed) {
+            try {
+              const errPayload = JSON.parse(trimmed);
+              if (errPayload && (errPayload.error || errPayload.result)) {
+                if (errPayload.id === undefined || errPayload.id === null) {
+                  errPayload.id = parsed.id ?? null;
+                }
+                process.stdout.write(JSON.stringify(errPayload) + "\n");
+                return;
+              }
+            } catch {
+              // Fallthrough if Daemon returned plain text / HTML
+            }
+          }
+
+          if (parsed.id !== undefined && parsed.id !== null) {
+            const fallbackRpcErr = {
+              jsonrpc: "2.0",
+              id: parsed.id,
+              error: {
+                code: -32603,
+                message: `MCP Gateway returned HTTP ${res.statusCode}: ${trimmed.slice(0, 500) || "No response body"}`,
+              },
+            };
+            process.stdout.write(JSON.stringify(fallbackRpcErr) + "\n");
           }
         });
       }

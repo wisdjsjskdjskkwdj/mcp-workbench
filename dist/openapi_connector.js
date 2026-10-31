@@ -306,7 +306,8 @@ export class OpenApiConnector {
     urlObj,
     method,
     headers,
-    body) {
+    body,
+    timeoutMs = 30000) {
     const lib = urlObj.protocol === "https:" ? https : http;
     return new Promise((resolve, reject) => {
       const req = lib.request(
@@ -314,14 +315,29 @@ export class OpenApiConnector {
         {
           method,
           headers,
-          timeout: 5000,
+          timeout: timeoutMs,
         },
         (res) => {
           let data = "";
           res.on("data", (chunk) => (data += chunk));
-          res.on("end", () => resolve(data));
+          res.on("end", () => {
+            if (res.statusCode && res.statusCode >= 400) {
+              reject(
+                new Error(
+                  `HTTP ${res.statusCode} ${res.statusMessage ?? "Error"}: ${data.slice(0, 500)}`
+                )
+              );
+            } else {
+              resolve(data);
+            }
+          });
         }
       );
+      req.on("timeout", () => {
+        req.destroy(
+          new Error(`GATEWAY_TIMEOUT: Remote OpenAPI endpoint timed out after ${timeoutMs}ms`)
+        );
+      });
       req.on("error", reject);
       if (body) req.write(body);
       req.end();

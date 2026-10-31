@@ -146,21 +146,25 @@ export class McpAggregator {
     const desired = this.registry.getDesiredServers();
     const desiredIds = new Set(desired.map((d) => d.id));
 
+    // 1. Concurrently stop any removed servers
+    const stopTasks: Promise<void>[] = [];
     for (const state of this.registry.getAllRuntimeStates()) {
       if (!desiredIds.has(state.serverId) && state.phase === "running") {
         if (state.serverType === "stdio_process" || state.serverType === "builder_sandbox") {
-          await this.processPool.stopServerProcess(state.serverId);
+          stopTasks.push(this.processPool.stopServerProcess(state.serverId));
         }
       }
     }
+    await Promise.allSettled(stopTasks);
 
-    for (const serverConfig of desired) {
+    // 2. Concurrently reconcile and start all servers with Fault-Domain Isolation
+    const reconcileTasks = desired.map(async (serverConfig) => {
       const driver = serverConfig.serverType ?? "stdio_process";
       const currentState = this.registry.getRuntimeState(serverConfig.id);
 
       // Software bridge plugins connect inbound; Daemon never spawns them
       if (driver === "software_bridge" || serverConfig.command === "__software_bridge__") {
-        continue;
+        return;
       }
 
       // Virtual OpenAPI servers restore their persisted specs from `.workbench_openapi/` on Daemon startup!
@@ -175,15 +179,27 @@ export class McpAggregator {
             });
           }
         }
-        continue;
+        return;
       }
 
       if (serverConfig.enabled && currentState?.phase !== "running") {
-        await this.connectAndDiscoverServer(serverConfig);
+        try {
+          await this.connectAndDiscoverServer(serverConfig);
+        } catch (err) {
+          // Fault Isolation: a single broken MCP server must NEVER crash startup or block healthy servers
+          this.registry.updateRuntimeState(serverConfig.id, {
+            phase: "failed",
+            lastError: err instanceof Error ? err.message : String(err),
+          });
+        }
       } else if (!serverConfig.enabled && currentState?.phase === "running") {
-        await this.processPool.stopServerProcess(serverConfig.id);
+        try {
+          await this.processPool.stopServerProcess(serverConfig.id);
+        } catch {}
       }
-    }
+    });
+
+    await Promise.allSettled(reconcileTasks);
   }
 
   public validateToolArguments(

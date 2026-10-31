@@ -195,15 +195,27 @@ export class PolicyGuard {
     return { riskLevel: highestRisk, decision: "allowed" };
   }
 
+  private sweepExpiredApprovals(ttlMs = 24 * 3600 * 1000): void {
+    const now = Date.now();
+    for (const [token, rec] of this.pendingApprovals.entries()) {
+      if (now - new Date(rec.createdAt).getTime() > ttlMs) {
+        this.pendingApprovals.delete(token);
+        this.approvedTokens.delete(token);
+      }
+    }
+  }
+
   public recordAudit(entry: Record<string, any>): AuditLogEntry {
+    this.sweepExpiredApprovals();
     const full: any = {
       auditId: `aud_${this.auditLog.length + 1}`,
       timestamp: new Date().toISOString(),
       ...entry,
     };
     this.auditLog.push(full);
-    if (this.auditLog.length > 500) {
-      this.auditLog.shift();
+    const maxAuditLogs = Number(process.env.MCP_MAX_AUDIT_LOGS) || 5000;
+    if (this.auditLog.length > maxAuditLogs) {
+      this.auditLog.splice(0, this.auditLog.length - maxAuditLogs);
     }
     return full;
   }

@@ -170,15 +170,27 @@ export class PolicyGuard {
     return { riskLevel: highestRisk, decision: "allowed" };
   }
 
+  sweepExpiredApprovals(ttlMs = 24 * 3600 * 1000) {
+    const now = Date.now();
+    for (const [token, rec] of this.pendingApprovals.entries()) {
+      if (now - new Date(rec.createdAt).getTime() > ttlMs) {
+        this.pendingApprovals.delete(token);
+        this.approvedTokens.delete(token);
+      }
+    }
+  }
+
   recordAudit(entry) {
+    this.sweepExpiredApprovals();
     const full = {
       auditId: `aud_${this.auditLog.length + 1}`,
       timestamp: new Date().toISOString(),
       ...entry,
     };
     this.auditLog.push(full);
-    if (this.auditLog.length > 500) {
-      this.auditLog.shift();
+    const maxAuditLogs = Number(process.env.MCP_MAX_AUDIT_LOGS) || 5000;
+    if (this.auditLog.length > maxAuditLogs) {
+      this.auditLog.splice(0, this.auditLog.length - maxAuditLogs);
     }
     return full;
   }
