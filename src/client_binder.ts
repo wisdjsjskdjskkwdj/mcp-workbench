@@ -25,8 +25,14 @@ export interface DiscoveredClientStatus {
   clientId: string;
   displayName: string;
   status: "bound" | "detected_unbound" | "staged_wait_exit" | "needs_manual_path";
-  /** Strictly Pre-Bind Discovery Layers (L1 ~ L4) */
-  discoveryLayer: "L1_STANDARD_PATH" | "L2_INSTALL_PREPROVISION" | "L3_RUNTIME_PROCESS" | "L4_MANUAL_PATH" | "NONE";
+  /** Strictly Pre-Bind Discovery Layers (L0 ~ L4) */
+  discoveryLayer:
+    | "L0_SCHEMA_FINGERPRINT"
+    | "L1_STANDARD_PATH"
+    | "L2_INSTALL_PREPROVISION"
+    | "L3_RUNTIME_PROCESS"
+    | "L4_MANUAL_PATH"
+    | "NONE";
   detectedPid: number | null;
   reloadBehavior: "hot_watch" | "exit_overwrite";
   installPath: string | null;
@@ -94,6 +100,22 @@ export class ClientAutoBinder {
         portableConfigRelPath: ".claude.json",
       },
       {
+        clientId: "antigravity",
+        displayName: "Google Antigravity",
+        processKeywords: ["Antigravity.exe", "antigravity", "agy.exe", "agy"],
+        defaultConfigCandidates: [
+          path.join(home, ".gemini", "antigravity", "mcp_config.json"),
+          path.join(home, ".gemini", "config", "mcp_config.json"),
+        ],
+        defaultInstallDirs: [
+          path.join(localAppData, "Programs", "antigravity"),
+          "/Applications/Antigravity.app",
+        ],
+        configFormat: "json_mcpServers",
+        reloadBehavior: "hot_watch",
+        portableConfigRelPath: "mcp_config.json",
+      },
+      {
         clientId: "cursor",
         displayName: "Cursor IDE",
         processKeywords: ["cursor", "Cursor.exe"],
@@ -105,6 +127,75 @@ export class ClientAutoBinder {
         configFormat: "json_mcpServers",
         reloadBehavior: "hot_watch",
         portableConfigRelPath: "mcp.json",
+      },
+      {
+        clientId: "vscode-cline",
+        displayName: "VS Code (Cline)",
+        processKeywords: ["Code.exe", "code"],
+        defaultConfigCandidates: [
+          path.join(
+            appData,
+            "Code",
+            "User",
+            "globalStorage",
+            "saoudrizwan.claude-dev",
+            "settings",
+            "cline_mcp_settings.json"
+          ),
+        ],
+        defaultInstallDirs: [
+          path.join(localAppData, "Programs", "Microsoft VS Code"),
+          "/Applications/Visual Studio Code.app",
+        ],
+        configFormat: "json_mcpServers",
+        reloadBehavior: "hot_watch",
+        portableConfigRelPath: "cline_mcp_settings.json",
+      },
+      {
+        clientId: "vscode-roo",
+        displayName: "VS Code (Roo Code)",
+        processKeywords: ["Code.exe", "code"],
+        defaultConfigCandidates: [
+          path.join(
+            appData,
+            "Code",
+            "User",
+            "globalStorage",
+            "rooveterinaryinc.roo-cline",
+            "settings",
+            "cline_mcp_settings.json"
+          ),
+        ],
+        defaultInstallDirs: [
+          path.join(localAppData, "Programs", "Microsoft VS Code"),
+          "/Applications/Visual Studio Code.app",
+        ],
+        configFormat: "json_mcpServers",
+        reloadBehavior: "hot_watch",
+        portableConfigRelPath: "cline_mcp_settings.json",
+      },
+      {
+        clientId: "trae",
+        displayName: "Trae IDE",
+        processKeywords: ["Trae.exe", "trae"],
+        defaultConfigCandidates: [path.join(home, ".trae", "mcp.json")],
+        defaultInstallDirs: [
+          path.join(localAppData, "Programs", "Trae"),
+          "/Applications/Trae.app",
+        ],
+        configFormat: "json_mcpServers",
+        reloadBehavior: "hot_watch",
+        portableConfigRelPath: "mcp.json",
+      },
+      {
+        clientId: "continue",
+        displayName: "Continue.dev",
+        processKeywords: ["continue"],
+        defaultConfigCandidates: [path.join(home, ".continue", "config.json")],
+        defaultInstallDirs: [],
+        configFormat: "json_mcpServers",
+        reloadBehavior: "hot_watch",
+        portableConfigRelPath: "config.json",
       },
       {
         clientId: "claude-desktop",
@@ -310,6 +401,20 @@ export class ClientAutoBinder {
         }
       }
 
+      let importedServers: string[] = [];
+      if (foundConfigPath && fs.existsSync(foundConfigPath)) {
+        try {
+          const raw = fs.readFileSync(foundConfigPath, "utf-8");
+          const parsed = JSON.parse(raw);
+          const srvMap = parsed?.mcpServers || parsed?.mcp_servers;
+          if (srvMap && typeof srvMap === "object") {
+            importedServers = Object.keys(srvMap).filter((k) => k !== "mcp-workbench");
+          }
+        } catch {
+          // ignore unreadable/corrupt files during scan
+        }
+      }
+
       const statusRecord: DiscoveredClientStatus = {
         clientId: adapter.clientId,
         displayName: adapter.displayName,
@@ -320,7 +425,7 @@ export class ClientAutoBinder {
         installPath: foundInstallPath,
         configPath: foundConfigPath,
         backupPath: foundConfigPath ? `${foundConfigPath}.workbench.bak` : null,
-        importedServers: [],
+        importedServers,
         warning:
           detectedPid && adapter.reloadBehavior === "exit_overwrite"
             ? `Process (PID=${detectedPid}) is currently running and may overwrite its config on exit. Close it before binding or pass force=true.`
@@ -329,6 +434,154 @@ export class ClientAutoBinder {
       this.bindings.set(adapter.clientId, statusRecord);
       results.push(statusRecord);
     }
+
+    // Layer 0: Generic MCP Schema Fingerprint Scanner (broad-spectrum discovery)
+    const foundPaths = new Set<string>();
+    for (const r of results) {
+      if (r.configPath) foundPaths.add(r.configPath);
+    }
+    const genericDiscovered = this.sniffGenericMcpConfigs(foundPaths);
+    results.push(...genericDiscovered);
+
+    return results;
+  }
+
+  /**
+   * Fast, targeted filesystem sweep that detects any unknown JSON configs
+   * bearing valid `"mcpServers"` JSON schema signatures.
+   */
+  private sniffGenericMcpConfigs(alreadyFoundPaths: Set<string>): DiscoveredClientStatus[] {
+    const home = os.homedir();
+    const appData = process.env.APPDATA ?? path.join(home, "AppData", "Roaming");
+    const localAppData = process.env.LOCALAPPDATA ?? path.join(home, "AppData", "Local");
+    const configDir = path.join(home, ".config");
+
+    const results: DiscoveredClientStatus[] = [];
+    const inspectedPaths = new Set<string>();
+    for (const p of alreadyFoundPaths) {
+      inspectedPaths.add(path.resolve(p).toLowerCase());
+    }
+
+    const isIgnoredDir = (dirName: string) => {
+      const lower = dirName.toLowerCase();
+      return (
+        lower === "node_modules" ||
+        lower === ".git" ||
+        lower === ".venv" ||
+        lower === "temp" ||
+        lower === "tmp" ||
+        lower === "cache" ||
+        lower === "logs" ||
+        lower === "windows" ||
+        lower === "microsoft" ||
+        lower.startsWith(".system_generated")
+      );
+    };
+
+    const checkCandidateFile = (filePath: string) => {
+      const resolved = path.resolve(filePath).toLowerCase();
+      if (inspectedPaths.has(resolved)) return;
+      inspectedPaths.add(resolved);
+
+      try {
+        const stat = fs.statSync(filePath);
+        if (!stat.isFile() || stat.size < 10 || stat.size > 2 * 1024 * 1024) return;
+        if (!filePath.toLowerCase().endsWith(".json")) return;
+
+        const raw = fs.readFileSync(filePath, "utf-8");
+        if (!raw.includes('"mcpServers"') && !raw.includes('"mcp_servers"')) return;
+
+        const parsed = JSON.parse(raw);
+        const mcpServers = parsed.mcpServers || parsed.mcp_servers;
+        if (mcpServers && typeof mcpServers === "object" && !Array.isArray(mcpServers)) {
+          const parentDir = path.dirname(filePath);
+          const folderName = path.basename(parentDir).replace(/^[._]/, "");
+          const fileName = path.basename(filePath, ".json").replace(/[^a-zA-Z0-9_-]/g, "_");
+          const idCandidate = `custom-${folderName}-${fileName}`.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+
+          if (!this.adapters.has(idCandidate)) {
+            this.adapters.set(idCandidate, {
+              clientId: idCandidate,
+              displayName: `Custom MCP (${path.basename(parentDir)}/${path.basename(filePath)})`,
+              processKeywords: [folderName],
+              defaultConfigCandidates: [filePath],
+              defaultInstallDirs: [parentDir],
+              configFormat: "json_mcpServers",
+              reloadBehavior: "hot_watch",
+              portableConfigRelPath: path.basename(filePath),
+            });
+          }
+
+          const serverKeys = Object.keys(mcpServers).filter((s) => s !== "mcp-workbench");
+          const record: DiscoveredClientStatus = {
+            clientId: idCandidate,
+            displayName: `Custom MCP (${path.basename(parentDir)}/${path.basename(filePath)})`,
+            status: "detected_unbound",
+            discoveryLayer: "L0_SCHEMA_FINGERPRINT",
+            detectedPid: null,
+            reloadBehavior: "hot_watch",
+            installPath: parentDir,
+            configPath: filePath,
+            backupPath: `${filePath}.workbench.bak`,
+            importedServers: serverKeys,
+            warning: null,
+          };
+          this.bindings.set(idCandidate, record);
+          results.push(record);
+        }
+      } catch {
+        // Ignore unreadable or malformed files
+      }
+    };
+
+    // 1. Scan user home dot directories (depth <= 2): e.g. ~/.cursor, ~/.gemini, ~/.trae, ~/.workbuddy-ai
+    try {
+      const homeEntries = fs.readdirSync(home, { withFileTypes: true });
+      for (const entry of homeEntries) {
+        if (entry.isDirectory() && entry.name.startsWith(".")) {
+          if (isIgnoredDir(entry.name)) continue;
+          const subDir = path.join(home, entry.name);
+          try {
+            const subEntries = fs.readdirSync(subDir, { withFileTypes: true });
+            for (const sub of subEntries) {
+              if (sub.isFile() && (sub.name.toLowerCase().includes("mcp") || sub.name.toLowerCase().includes("config"))) {
+                checkCandidateFile(path.join(subDir, sub.name));
+              } else if (sub.isDirectory() && !isIgnoredDir(sub.name)) {
+                const subSubDir = path.join(subDir, sub.name);
+                try {
+                  const deepFiles = fs.readdirSync(subSubDir, { withFileTypes: true });
+                  for (const f of deepFiles) {
+                    if (f.isFile() && (f.name.toLowerCase().includes("mcp") || f.name.toLowerCase().includes("config"))) {
+                      checkCandidateFile(path.join(subSubDir, f.name));
+                    }
+                  }
+                } catch {}
+              }
+            }
+          } catch {}
+        }
+      }
+    } catch {}
+
+    // 2. Scan %APPDATA% (depth 1)
+    try {
+      if (fs.existsSync(appData)) {
+        const appEntries = fs.readdirSync(appData, { withFileTypes: true });
+        for (const entry of appEntries) {
+          if (entry.isDirectory() && !isIgnoredDir(entry.name)) {
+            const subDir = path.join(appData, entry.name);
+            try {
+              const files = fs.readdirSync(subDir, { withFileTypes: true });
+              for (const f of files) {
+                if (f.isFile() && f.name.toLowerCase().includes("mcp")) {
+                  checkCandidateFile(path.join(subDir, f.name));
+                }
+              }
+            } catch {}
+          }
+        }
+      }
+    } catch {}
 
     return results;
   }

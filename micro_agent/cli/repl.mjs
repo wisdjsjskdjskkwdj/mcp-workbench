@@ -49,7 +49,17 @@ export class ReplSession {
           return [hits.length ? hits : toolNames, parts[1]];
         }
         if ((parts[0] === "bind" || parts[0] === "unbind") && parts.length === 2) {
-          const clientIds = ["cursor", "claude-code", "claude-desktop", "windsurf"];
+          const clientIds = [
+            "antigravity",
+            "cursor",
+            "vscode-cline",
+            "vscode-roo",
+            "trae",
+            "continue",
+            "claude-code",
+            "claude-desktop",
+            "windsurf"
+          ];
           const hits = clientIds.filter((c) => c.startsWith(parts[1]));
           return [hits.length ? hits : clientIds, parts[1]];
         }
