@@ -1,0 +1,249 @@
+import readline from "node:readline";
+import { C, BANNER } from "../core/config.mjs";
+import { handleStatus, handleServers } from "./commands/cmd_status.mjs";
+import { handleTools, handleSearch } from "./commands/cmd_tools.mjs";
+import { handleCall, handleInvoke } from "./commands/cmd_call.mjs";
+import { handleAddServer, handleRemoveServer } from "./commands/cmd_servers.mjs";
+import { handleScan, handleBind, handleUnbind } from "./commands/cmd_clients.mjs";
+import { handleTest } from "./commands/cmd_test.mjs";
+
+export class ReplSession {
+  constructor(client, rootDir) {
+    this.client = client;
+    this.rootDir = rootDir;
+    this.tools = new Map();
+    this.rl = null;
+    this.isClosed = false;
+  }
+
+  async refreshTools() {
+    const list = await this.client.listTools();
+    this.tools.clear();
+    for (const t of list) {
+      this.tools.set(t.name, t);
+    }
+  }
+
+  setupReadline() {
+    const commandList = [
+      "help", "status", "servers", "tools", "call", "search", 
+      "invoke", "add", "remove", "scan", "bind", "unbind", "test", "clear", "exit", "quit"
+    ];
+
+    this.rl = readline.createInterface({
+      input: process.stdin,
+      output: process.stdout,
+      completer: (line) => {
+        const parts = line.trimStart().split(" ");
+        if (parts.length === 1) {
+          const hits = commandList.filter((c) => c.startsWith(parts[0]));
+          return [hits.length ? hits : commandList, parts[0]];
+        }
+        if (parts[0] === "call" && parts.length === 2) {
+          const toolNames = Array.from(this.tools.keys());
+          const hits = toolNames.filter((t) => t.startsWith(parts[1]));
+          return [hits.length ? hits : toolNames, parts[1]];
+        }
+        if ((parts[0] === "bind" || parts[0] === "unbind") && parts.length === 2) {
+          const clientIds = ["cursor", "claude-code", "claude-desktop", "windsurf"];
+          const hits = clientIds.filter((c) => c.startsWith(parts[1]));
+          return [hits.length ? hits : clientIds, parts[1]];
+        }
+        if (parts[0] === "test" && parts.length === 2) {
+          const testSuites = ["all", "math", "clock", "cold", "weather", "client"];
+          const hits = testSuites.filter((s) => s.startsWith(parts[1]));
+          return [hits.length ? hits : testSuites, parts[1]];
+        }
+        return [[], line];
+      },
+      prompt: `${C.bold}${C.cyan}mcp-workbench${C.reset} ${C.gray}>${C.reset} `,
+    });
+
+    this.rl.prompt();
+
+    this.rl.on("line", async (line) => {
+      if (this.isClosed) return;
+      try {
+        this.rl.pause();
+      } catch {}
+
+      const trimmed = line.trim();
+      if (!trimmed) {
+        if (!this.isClosed) {
+          try {
+            this.rl.resume();
+            this.rl.prompt();
+          } catch {}
+        }
+        return;
+      }
+
+      await this.dispatch(trimmed);
+
+      if (!this.isClosed) {
+        try {
+          this.rl.resume();
+          this.rl.prompt();
+        } catch {}
+      }
+    });
+
+    this.rl.on("close", () => {
+      if (this.isClosed) return;
+      this.isClosed = true;
+      console.log("\n" + C.yellow + "👋 正在断开连接，退出 MCP 控制台..." + C.reset);
+      this.client.close().then(() => {
+        process.exit(0);
+      });
+    });
+  }
+
+  printBanner() {
+    console.log(BANNER);
+  }
+
+  printHelp() {
+    console.log(C.bold + "\n📖 支持的命令与功能说明:\n" + C.reset);
+    const commands = [
+      ["status", "查看网关连接状态、进程与工具统计"],
+      ["servers", "查看当前所有已挂载的 MCP 服务器状态 (PID, 运行状态, 工具数)"],
+      ["tools [keyword]", "列出当前暴露的所有顶层工具 (可带关键词过滤)"],
+      ["search <query>", "跨所有服务检索冷工具/隐藏工具 (例如: search settings)"],
+      ["call <tool> [argsJSON]", "调用工具 (省略参数将自动进入交互式 Schema 向导)"],
+      ["invoke <srv> <tool> [argsJSON]", "直接穿透调用冷工具 (例如: invoke math_ops fibonacci {\"n\":8})"],
+      ["add <id> <cmd> [args...]", "动态挂载新 MCP 服务 (例如: add demo node ./mock.js)"],
+      ["remove <id>", "动态下线卸载指定 MCP 服务"],
+      ["scan", "扫描本机已安装的 AI 客户端 (Cursor, Claude 等)"],
+      ["bind <client> [options]", "一键无损接管外部客户端 (例如: bind cursor)"],
+      ["unbind <client>", "一键还原外部客户端配置 (例如: unbind cursor)"],
+      ["test [suite]", "快速执行测试套件 (可选: all, math, clock, cold, weather, client)"],
+      ["clear", "清空终端屏幕"],
+      ["exit / quit", "安全退出控制台"],
+    ];
+
+    for (const [c, desc] of commands) {
+      console.log(`  ${C.bold}${C.cyan}${c.padEnd(32)}${C.reset} ${desc}`);
+    }
+    console.log("");
+  }
+
+  async dispatch(cmdLine) {
+    const rawTokens = cmdLine.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
+    if (rawTokens.length === 0) return;
+
+    // 智能容错：自动识别并剥离误粘贴的 shell 启动前缀
+    let tokens = rawTokens;
+    const firstLower = rawTokens[0].toLowerCase().replace(/^["']|["']$/g, "");
+    if (firstLower === "node" || firstLower === "npm") {
+      const idx = rawTokens.findIndex((t) =>
+        ["call", "invoke", "tools", "status", "servers", "search", "add", "remove", "scan", "bind", "unbind", "test", "clear", "cls", "help", "exit", "quit"].includes(
+          t.toLowerCase().replace(/^["']|["']$/g, "")
+        )
+      );
+      if (idx !== -1) {
+        tokens = rawTokens.slice(idx);
+      }
+    }
+
+    const cmd = tokens[0].toLowerCase();
+    const args = tokens.slice(1).map((s) => s.replace(/^["']|["']$/g, ""));
+
+    switch (cmd) {
+      case "help":
+        this.printHelp();
+        break;
+
+      case "status":
+        await handleStatus(this.client, this.rootDir);
+        break;
+
+      case "servers":
+        await handleServers(this.client);
+        break;
+
+      case "tools":
+        await this.refreshTools();
+        await handleTools(this.client, this.tools, args[0]);
+        break;
+
+      case "search":
+        await handleSearch(this.client, args[0]);
+        break;
+
+      case "call":
+        await this.refreshTools();
+        await handleCall(this.client, this.tools, args[0], args.slice(1).join(" "), this.rl);
+        break;
+
+      case "invoke":
+        await handleInvoke(this.client, args[0], args[1], args.slice(2).join(" "));
+        break;
+
+      case "add":
+        await handleAddServer(this.client, args);
+        await this.refreshTools();
+        break;
+
+      case "remove":
+        await handleRemoveServer(this.client, args[0]);
+        await this.refreshTools();
+        break;
+
+      case "scan":
+        await handleScan(this.client);
+        break;
+
+      case "bind":
+        await handleBind(this.client, args);
+        break;
+
+      case "unbind":
+        await handleUnbind(this.client, args[0]);
+        break;
+
+      case "test":
+        await this.refreshTools();
+        await handleTest(this.client, this.tools, args[0] || "all");
+        break;
+
+      case "clear":
+      case "cls":
+        console.clear();
+        this.printBanner();
+        break;
+
+      case "exit":
+      case "quit":
+        this.isClosed = true;
+        this.rl.close();
+        break;
+
+      default:
+        console.log(C.red + `未知命令: '${cmd}'。输入 ${C.bold}help${C.reset}${C.red} 查看帮助列表。` + C.reset);
+    }
+  }
+
+  async start() {
+    this.printBanner();
+    console.log(C.gray + "正在连接 MCP Workbench 网关..." + C.reset);
+    try {
+      await this.client.connect();
+      await this.client.initialize({
+        name: "mcp-workbench-modular-cli",
+        version: "1.0.0",
+      });
+      await this.refreshTools();
+      console.log(C.green + `✅ 网关连接成功！当前挂载顶层工具: ${this.tools.size} 个` + C.reset);
+
+      // Listen for gateway live tool change notifications
+      this.client.on("tools_changed", async () => {
+        await this.refreshTools();
+      });
+
+      this.setupReadline();
+    } catch (err) {
+      console.log(C.red + `❌ 连接网关失败: ${err.message}` + C.reset);
+      process.exit(1);
+    }
+  }
+}

@@ -1,0 +1,15 @@
+# Runtime state and locks
+.workbench-daemon.lock.json
+*.lock
+*.log
+
+# Temporary client backup files from binder testing
+*.bak
+*.workbench.bak
+
+# Dependencies (if installed)
+node_modules/
+
+# OS specific files
+Thumbs.db
+.DS_Store

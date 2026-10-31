@@ -1,0 +1,90 @@
+{
+  "version": "0.0.1",
+  "activeProfile": "default",
+  "profiles": {
+    "default": {
+      "exposeMode": "high_frequency",
+      "enabledServers": [
+        "*"
+      ],
+      "disabledTools": []
+    }
+  },
+  "servers": {
+    "math_ops": {
+      "id": "math_ops",
+      "command": "node",
+      "args": [
+        "F:/mcp-workbench-prototype-v0.0.3/dist/test_servers/mock_server_a.js"
+      ],
+      "env": {},
+      "enabled": true,
+      "autoRestart": true,
+      "highFrequencyTools": [
+        "add",
+        "multiply"
+      ]
+    },
+    "sys_clock": {
+      "id": "sys_clock",
+      "command": "node",
+      "args": [
+        "F:/mcp-workbench-prototype-v0.0.3/dist/test_servers/mock_server_b.js"
+      ],
+      "env": {},
+      "enabled": true,
+      "autoRestart": true,
+      "highFrequencyTools": [
+        "get_time"
+      ]
+    },
+    "revit2018": {
+      "id": "revit2018",
+      "command": "C:\\Users\\hello\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+      "args": [
+        "F:\\Antigravitywork\\revit_mcp_workspace\\revit2018_antigravity_mcp.py"
+      ],
+      "env": {
+        "REVIT_MCP_HOST": "127.0.0.1",
+        "REVIT_MCP_PORT": "18868",
+        "REVIT_MCP_WORK_DIR": "F:\\Antigravitywork\\revit_mcp_workspace",
+        "PYTHONIOENCODING": "utf-8"
+      },
+      "enabled": true,
+      "autoRestart": true,
+      "highFrequencyTools": [
+        "get_revit_context",
+        "execute_revit_csharp",
+        "create_grid_system",
+        "list_grids",
+        "create_level",
+        "list_levels",
+        "create_wall",
+        "create_arc_wall",
+        "create_column_at_grids",
+        "create_beam",
+        "place_door_or_window_on_wall",
+        "create_floor_2018",
+        "create_footprint_roof",
+        "create_3d_solid_extrusion",
+        "create_model_curves_2d",
+        "create_room",
+        "switch_revit_view",
+        "zoom_to_fit",
+        "capture_revit_viewport",
+        "delete_elements"
+      ]
+    },
+    "rea": {
+      "id": "rea",
+      "command": "E:\\nobe\\node-v24.18.0-win-x64\\node.exe",
+      "args": [
+        "D:\\reawork\\scripts\\rea.mjs",
+        "mcp"
+      ],
+      "env": {},
+      "enabled": false,
+      "autoRestart": true
+    }
+  }
+}

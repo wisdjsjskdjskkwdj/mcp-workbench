@@ -1,0 +1,193 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import readline from "node:readline";
+import { EventEmitter } from "node:events";
+import type {
+  DesiredServerConfig,
+  JsonRpcRequest,
+  JsonRpcResponse,
+} from "./types.js";
+import type { WorkbenchRegistry } from "./registry.js";
+
+interface ManagedProcessEntry {
+  config: DesiredServerConfig;
+  child: ChildProcessWithoutNullStreams;
+  pendingRequests: Map<
+    string | number,
+    {
+      resolve: (val: unknown) => void;
+      reject: (err: Error) => void;
+      timer: NodeJS.Timeout;
+    }
+  >;
+  nextReqId: number;
+  stoppingIntentionally: boolean;
+}
+
+/**
+ * Lightweight Runtime Engine Process Pool.
+ * Manages stdio MCP Server child processes, captures stderr diagnostics, handles JSON-RPC framing,
+ * and updates Actual Runtime State in WorkbenchRegistry.
+ */
+export class ProcessPool extends EventEmitter {
+  private readonly registry: WorkbenchRegistry;
+  private readonly baseCwd: string;
+  private readonly processes = new Map<string, ManagedProcessEntry>();
+
+  constructor(registry: WorkbenchRegistry, baseCwd: string) {
+    super();
+    this.registry = registry;
+    this.baseCwd = baseCwd;
+  }
+
+  public async startServerProcess(config: DesiredServerConfig): Promise<void> {
+    if (this.processes.has(config.id)) {
+      await this.stopServerProcess(config.id);
+    }
+
+    this.registry.updateRuntimeState(config.id, {
+      phase: "starting",
+      lastError: null,
+    });
+
+    const child = spawn(config.command, config.args, {
+      cwd: config.cwd ?? this.baseCwd,
+      env: { ...process.env, ...(config.env ?? {}) },
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+
+    const entry: ManagedProcessEntry = {
+      config,
+      child,
+      pendingRequests: new Map(),
+      nextReqId: 1,
+      stoppingIntentionally: false,
+    };
+    this.processes.set(config.id, entry);
+
+    this.registry.updateRuntimeState(config.id, {
+      phase: "handshaking",
+      pid: child.pid ?? null,
+      startedAt: new Date().toISOString(),
+    });
+
+    const rlOut = readline.createInterface({ input: child.stdout });
+    rlOut.on("line", (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      try {
+        const msg = JSON.parse(trimmed) as JsonRpcResponse;
+        if (msg.id !== undefined && msg.id !== null && entry.pendingRequests.has(msg.id)) {
+          const pending = entry.pendingRequests.get(msg.id)!;
+          clearTimeout(pending.timer);
+          entry.pendingRequests.delete(msg.id);
+          if (msg.error) {
+            pending.reject(new Error(`[${msg.error.code}] ${msg.error.message}`));
+          } else {
+            pending.resolve(msg.result);
+          }
+        } else if (msg.method === "notifications/tools/list_changed") {
+          this.emit("downstreamToolsChanged", config.id);
+        }
+      } catch {
+        // Ignore non-JSON stdout lines
+      }
+    });
+
+    const rlErr = readline.createInterface({ input: child.stderr });
+    rlErr.on("line", (line) => {
+      const state = this.registry.getRuntimeState(config.id);
+      const recent = [...(state?.recentStderr ?? []), line].slice(-25);
+      this.registry.updateRuntimeState(config.id, { recentStderr: recent });
+    });
+
+    child.on("exit", (code) => {
+      for (const [, pending] of entry.pendingRequests) {
+        clearTimeout(pending.timer);
+        pending.reject(new Error(`Server ${config.id} exited with code ${code}`));
+      }
+      entry.pendingRequests.clear();
+      this.processes.delete(config.id);
+      this.registry.clearServerTools(config.id);
+
+      if (entry.stoppingIntentionally) {
+        this.registry.updateRuntimeState(config.id, {
+          phase: "stopped",
+          pid: null,
+          lastExitCode: code,
+        });
+      } else {
+        const prev = this.registry.getRuntimeState(config.id);
+        this.registry.updateRuntimeState(config.id, {
+          phase: "failed",
+          pid: null,
+          lastExitCode: code,
+          lastError: `Unexpected process exit (code=${code})`,
+          restartCount: (prev?.restartCount ?? 0) + 1,
+        });
+      }
+    });
+  }
+
+  public async sendRequest(
+    serverId: string,
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 8000
+  ): Promise<unknown> {
+    const entry = this.processes.get(serverId);
+    if (!entry) {
+      throw new Error(`Downstream MCP Server '${serverId}' is not running.`);
+    }
+    const id = entry.nextReqId++;
+    const payload: JsonRpcRequest = {
+      jsonrpc: "2.0",
+      id,
+      method,
+      params,
+    };
+
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        entry.pendingRequests.delete(id);
+        reject(
+          new Error(`Request '${method}' to server '${serverId}' timed out after ${timeoutMs}ms`)
+        );
+      }, timeoutMs);
+
+      entry.pendingRequests.set(id, { resolve, reject, timer });
+      entry.child.stdin.write(JSON.stringify(payload) + "\n");
+    });
+  }
+
+  public sendNotification(
+    serverId: string,
+    method: string,
+    params: Record<string, unknown> = {}
+  ): void {
+    const entry = this.processes.get(serverId);
+    if (!entry) return;
+    entry.child.stdin.write(
+      JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n"
+    );
+  }
+
+  public async stopServerProcess(serverId: string): Promise<void> {
+    const entry = this.processes.get(serverId);
+    if (!entry) return;
+    entry.stoppingIntentionally = true;
+    return new Promise((resolve) => {
+      entry.child.once("exit", () => resolve());
+      entry.child.kill("SIGTERM");
+      setTimeout(() => {
+        if (!entry.child.killed) entry.child.kill("SIGKILL");
+        resolve();
+      }, 1500);
+    });
+  }
+
+  public async stopAll(): Promise<void> {
+    const ids = Array.from(this.processes.keys());
+    await Promise.all(ids.map((id) => this.stopServerProcess(id)));
+  }
+}
