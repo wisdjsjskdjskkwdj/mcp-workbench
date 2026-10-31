@@ -6,6 +6,7 @@ import { handleCall, handleInvoke } from "./commands/cmd_call.mjs";
 import { handleAddServer, handleRemoveServer } from "./commands/cmd_servers.mjs";
 import { handleScan, handleBind, handleUnbind } from "./commands/cmd_clients.mjs";
 import { handleTest } from "./commands/cmd_test.mjs";
+import { cmdHistory, cmdSnapshot, cmdDiff, cmdRollback } from "./commands/cmd_version.mjs";
 
 export class ReplSession {
   constructor(client, rootDir) {
@@ -27,7 +28,8 @@ export class ReplSession {
   setupReadline() {
     const commandList = [
       "help", "status", "servers", "tools", "call", "search", 
-      "invoke", "add", "remove", "scan", "bind", "unbind", "test", "clear", "exit", "quit"
+      "invoke", "add", "remove", "scan", "bind", "unbind", "test",
+      "history", "snapshot", "diff", "rollback", "clear", "exit", "quit"
     ];
 
     this.rl = readline.createInterface({
@@ -117,6 +119,10 @@ export class ReplSession {
       ["bind <client> [options]", "一键无损接管外部客户端 (例如: bind cursor)"],
       ["unbind <client>", "一键还原外部客户端配置 (例如: unbind cursor)"],
       ["test [suite]", "快速执行测试套件 (可选: all, math, clock, cold, weather, client)"],
+      ["history [limit]", "查看项目历史版本、快照记录与工作区状态"],
+      ["snapshot <name> [desc]", "为当前项目创建全局原子快照 (防手抖/防改坏)"],
+      ["diff [target]", "比对当前工作区与某一快照或版本的代码差异"],
+      ["rollback <target>", "一键安全回退到指定快照 (自动创建回退前安全备份)"],
       ["clear", "清空终端屏幕"],
       ["exit / quit", "安全退出控制台"],
     ];
@@ -136,7 +142,7 @@ export class ReplSession {
     const firstLower = rawTokens[0].toLowerCase().replace(/^["']|["']$/g, "");
     if (firstLower === "node" || firstLower === "npm") {
       const idx = rawTokens.findIndex((t) =>
-        ["call", "invoke", "tools", "status", "servers", "search", "add", "remove", "scan", "bind", "unbind", "test", "clear", "cls", "help", "exit", "quit"].includes(
+        ["call", "invoke", "tools", "status", "servers", "search", "add", "remove", "scan", "bind", "unbind", "test", "history", "snapshot", "diff", "rollback", "clear", "cls", "help", "exit", "quit"].includes(
           t.toLowerCase().replace(/^["']|["']$/g, "")
         )
       );
@@ -204,6 +210,28 @@ export class ReplSession {
       case "test":
         await this.refreshTools();
         await handleTest(this.client, this.tools, args[0] || "all");
+        break;
+
+      case "history":
+      case "snapshots":
+      case "versions":
+      case "log":
+        await cmdHistory(this.client, args);
+        break;
+
+      case "snapshot":
+      case "checkpoint":
+        await cmdSnapshot(this.client, args);
+        break;
+
+      case "diff":
+        await cmdDiff(this.client, args);
+        break;
+
+      case "rollback":
+      case "restore":
+      case "revert":
+        await cmdRollback(this.client, args);
         break;
 
       case "clear":
