@@ -27,7 +27,8 @@ export async function handleScan(client) {
       if (c.configPath) console.log(`   - 配置文件: ${c.configPath}`);
       if (c.detectedPid) console.log(`   - 进程存活: PID ${c.detectedPid}`);
       if (c.importedServers && c.importedServers.length > 0) {
-        console.log(`   - 已收编原服务: ${c.importedServers.join(", ")}`);
+        const srvLabel = isBound ? "已收编并运行的原服务" : "原配置包含的服务 (待执行 bind 后自动收编)";
+        console.log(`   - ${srvLabel}: ${c.importedServers.join(", ")}`);
       }
       if (c.warning) console.log(`   - ${C.yellow}提示: ${c.warning}${C.reset}`);
       if (actionTip) console.log(`   ${actionTip}`);
