@@ -1,15 +1,14 @@
 
 
 
+import { VersionManager } from "./version_manager.js";
+
 /**
  * Built-in Self-Bootstrapping & Cache-Bypassing Meta-Tools.
  * Exposed with `studio__` naming (and aliased to `studio.` for direct invocation) so any Agent
  * can manage MCP servers, search cold tools, and invoke newly registered tools in the same turn.
  */
 export class MetaToolsProvider {
-
-
-
 
   constructor(
     registry,
@@ -20,6 +19,7 @@ export class MetaToolsProvider {
     this.processPool = processPool;
     this.aggregator = aggregator;
     this.clientBinder = clientBinder;
+    this.versionManager = new VersionManager(process.env.MCP_WORKBENCH_ROOT ?? process.cwd());
   }
 
   getMetaToolDefinitions() {
@@ -132,6 +132,43 @@ export class MetaToolsProvider {
             arguments: { type: "object", description: "Complete arguments object for the target downstream tool" },
           },
           required: ["server_id", "tool_name", "arguments"],
+        },
+      },
+      {
+        name: "studio__project__history",
+        description:
+          "Query local project version history, checkpoints, commits, and current workspace status.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            limit: { type: "number", description: "Maximum number of historical records to return (default: 15)" },
+          },
+        },
+      },
+      {
+        name: "studio__project__snapshot",
+        description:
+          "Create an atomic, named project checkpoint/snapshot with automatic git commit & tag for safe rollback.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "Snapshot identifier (e.g. 'before-major-refactor')" },
+            description: { type: "string", description: "Optional notes about this checkpoint" },
+          },
+          required: ["name"],
+        },
+      },
+      {
+        name: "studio__project__rollback",
+        description:
+          "Safely roll back the project workspace to a specified commit ID, tag name, or snapshot. Automatically creates a pre-rollback backup tag.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            target: { type: "string", description: "Commit ID, tag name, or snapshot name to roll back to" },
+            safety_backup: { type: "boolean", description: "Whether to create an emergency backup before rolling back (default: true)" },
+          },
+          required: ["target"],
         },
       },
     ];
@@ -368,6 +405,54 @@ export class MetaToolsProvider {
         }
 
         return await this.aggregator.invokeDownstreamTool(toolRecord, toolArgs);
+      }
+
+      case "studio.project.history": {
+        const limit = Number(args.limit ?? 15);
+        const status = this.versionManager.getStatus();
+        const history = this.versionManager.listHistory(limit);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ status, history }, null, 2),
+            },
+          ],
+        };
+      }
+
+      case "studio.project.snapshot": {
+        const name = String(args.name ?? "").trim();
+        const description = String(args.description ?? "");
+        if (!name) {
+          throw new Error("studio.project.snapshot requires a 'name'.");
+        }
+        const res = this.versionManager.createSnapshot(name, description);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(res, null, 2),
+            },
+          ],
+        };
+      }
+
+      case "studio.project.rollback": {
+        const target = String(args.target ?? "").trim();
+        const safetyBackup = args.safety_backup !== false;
+        if (!target) {
+          throw new Error("studio.project.rollback requires a 'target'.");
+        }
+        const res = this.versionManager.rollback(target, safetyBackup);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(res, null, 2),
+            },
+          ],
+        };
       }
 
       default:
