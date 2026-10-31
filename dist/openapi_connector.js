@@ -268,10 +268,16 @@ export class OpenApiConnector {
     if (binding.hasJsonBody) {
       headers["Content-Type"] = "application/json";
     }
-    if (binding.auth.type === "bearer" && binding.auth.token) {
-      headers["Authorization"] = `Bearer ${binding.auth.token}`;
-    } else if (binding.auth.type === "api_key_header" && binding.auth.token) {
-      headers[binding.auth.headerName ?? "X-API-Key"] = binding.auth.token;
+
+    let resolvedToken = binding.auth.token;
+    if (resolvedToken && resolvedToken.startsWith("vault://") && this.secretVault) {
+      resolvedToken = this.secretVault.resolveVaultString(resolvedToken);
+    }
+
+    if (binding.auth.type === "bearer" && resolvedToken) {
+      headers["Authorization"] = `Bearer ${resolvedToken}`;
+    } else if (binding.auth.type === "api_key_header" && resolvedToken) {
+      headers[binding.auth.headerName ?? "X-API-Key"] = resolvedToken;
     }
 
     const rawResp = await this.performHttpRequest(

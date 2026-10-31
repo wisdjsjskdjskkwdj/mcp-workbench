@@ -33,7 +33,7 @@ export class ReplSession {
     const commandList = [
       "help", "status", "servers", "tools", "call", "search", 
       "invoke", "add", "remove", "scan", "bind", "unbind", "test",
-      "policy", "bridge", "connector",
+      "policy", "bridge", "connector", "dashboard", "ui", "metrics", "circuits", "vault",
       "history", "snapshot", "diff", "rollback", "undo", "restart", "clear", "exit", "quit"
     ];
 
@@ -133,6 +133,10 @@ export class ReplSession {
       ["scan", "扫描本机已安装的 AI 客户端 (Cursor, Claude 等)"],
       ["bind <client> [options]", "一键无损接管外部客户端 (例如: bind cursor)"],
       ["unbind <client>", "一键还原外部客户端配置 (例如: unbind cursor)"],
+      ["dashboard / ui", "查看内置现代化 Web 控制台与遥测面板 (http://127.0.0.1:43110/ui)"],
+      ["metrics [srv]", "查看工具调用耗时分布 (P50/P90/P99)、缓存命中率与 Token 消耗"],
+      ["circuits", "查看下游 MCP 服务探活状态与熔断器 (Circuit Breaker) 状态"],
+      ["vault <list|set>", "管理 AES-256-GCM 加密保险箱敏感凭据 (如 API Key)"],
       ["policy <list|audit>", "查看安全策略待批调用或审计日志 (例如: policy audit 10)"],
       ["bridge", "查看宿主软件反向 IPC 网桥状态 (Revit, Blender 等)"],
       ["connector import <id> <file>", "导入 OpenAPI 规范并自动挂载为虚拟 MCP 服务"],
@@ -239,6 +243,49 @@ export class ReplSession {
       case "audit":
         await handlePolicy(this.client, args);
         break;
+
+      case "dashboard":
+      case "ui": {
+        console.log(`\n🖥️  ${C.bold}${C.cyan}MCP Workbench 内置 Web 控制台与遥测仪表盘:${C.reset}`);
+        console.log(`  🔗 ${C.green}http://127.0.0.1:43110/ui${C.reset}\n`);
+        break;
+      }
+
+      case "metrics":
+      case "telemetry": {
+        const srv = args[0];
+        const res = await this.client.callTool("studio__metrics__get", srv ? { server_id: srv } : {});
+        console.log(`\n📊 ${C.bold}性能遥测与 Token 消耗统计:${C.reset}\n`, res?.content?.[0]?.text ?? JSON.stringify(res, null, 2));
+        break;
+      }
+
+      case "circuits":
+      case "watchdog":
+      case "health": {
+        const res = await this.client.callTool("studio__circuit__status", {});
+        console.log(`\n🛡️ ${C.bold}下游服务探活与熔断器状态:${C.reset}\n`, res?.content?.[0]?.text ?? JSON.stringify(res, null, 2));
+        break;
+      }
+
+      case "vault":
+      case "secrets": {
+        const sub = (args[0] || "list").toLowerCase();
+        if (sub === "set") {
+          const key = args[1];
+          const val = args[2];
+          const desc = args.slice(3).join(" ") || undefined;
+          if (!key || !val) {
+            console.log(C.red + "用法: vault set <key> <value> [description]" + C.reset);
+            break;
+          }
+          const res = await this.client.callTool("studio__vault__set", { key, value: val, description: desc });
+          console.log(C.green + "✅ 凭据已安全加密入库!" + C.reset, res?.content?.[0]?.text ?? "");
+        } else {
+          const res = await this.client.callTool("studio__vault__list", {});
+          console.log(`\n🔐 ${C.bold}SecretVault 已加密保管凭据清单 (密文受保护):${C.reset}\n`, res?.content?.[0]?.text ?? "");
+        }
+        break;
+      }
 
       case "bridge":
       case "bridges":

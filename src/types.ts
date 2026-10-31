@@ -129,3 +129,51 @@ export function assertSafeIdentifier(id: string, label = "Identifier"): void {
   }
 }
 
+/** 6. Circuit Breaker & Health Watchdog (Module 6) */
+export type CircuitBreakerState = "CLOSED" | "OPEN" | "HALF_OPEN";
+
+export interface ServerHealthStatus {
+  serverId: string;
+  state: CircuitBreakerState;
+  consecutiveFailures: number;
+  lastFailureTime: number | null;
+  lastCheckTime: number | null;
+  lastProbeSuccess: boolean;
+  totalRestarts: number;
+}
+
+/** 7. Dynamic Cache & Rate Limiter (Module 7) */
+export interface CacheEntry {
+  key: string;
+  value: unknown;
+  expiresAt: number;
+  createdAt: number;
+}
+
+/** 8. Telemetry Metrics (Module 8) */
+export interface ToolMetricSummary {
+  serverId: string;
+  toolName: string;
+  totalCalls: number;
+  successfulCalls: number;
+  failedCalls: number;
+  cacheHits: number;
+  avgDurationMs: number;
+  p50DurationMs: number;
+  p90DurationMs: number;
+  p99DurationMs: number;
+  totalEstimatedTokens: number;
+  lastCalledAt: string | null;
+}
+
+/** 9. Secret Vault (Module 10) */
+export interface VaultSecretItem {
+  key: string;
+  ciphertext: string;
+  iv: string;
+  tag: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+

@@ -28,7 +28,8 @@ export class MetaToolsProvider {
     profileRouter,
     policyGuard,
     softwareBridge,
-    builderSandbox) {
+    builderSandbox,
+    secretVault) {
     this.registry = registry;
     this.processPool = processPool;
     this.aggregator = aggregator;
@@ -38,6 +39,7 @@ export class MetaToolsProvider {
     this.policyGuard = policyGuard;
     this.softwareBridge = softwareBridge;
     this.builderSandbox = builderSandbox;
+    this.secretVault = secretVault;
     this.versionManager = new VersionManager(process.env.MCP_WORKBENCH_ROOT ?? process.cwd());
   }
 
@@ -275,6 +277,54 @@ export class MetaToolsProvider {
           },
           required: ["target"],
         },
+      },
+      {
+        name: "studio__metrics__get",
+        description:
+          "Retrieve comprehensive telemetry metrics, latency percentiles (P50/P90/P99), cache hit rates, and estimated LLM tokens.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            server_id: { type: "string", description: "Optional filter by server ID" },
+          },
+        },
+      },
+      {
+        name: "studio__cache__clear",
+        description:
+          "Clear cached tool execution results across all servers or for a specific server.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            server_id: { type: "string", description: "Optional server ID to clear" },
+          },
+        },
+      },
+      {
+        name: "studio__circuit__status",
+        description:
+          "Get real-time health watchdog and circuit breaker status across all downstream MCP servers.",
+        inputSchema: { type: "object", properties: {} },
+      },
+      {
+        name: "studio__vault__set",
+        description:
+          "Securely store or update an encrypted secret/API token in the SecretVault using AES-256-GCM authenticated encryption.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            key: { type: "string", description: "Identifier key for the secret" },
+            value: { type: "string", description: "Plaintext secret value to encrypt" },
+            description: { type: "string", description: "Optional human-readable description" },
+          },
+          required: ["key", "value"],
+        },
+      },
+      {
+        name: "studio__vault__list",
+        description:
+          "List all encrypted secret keys and metadata in the SecretVault (never exposes plaintext secrets).",
+        inputSchema: { type: "object", properties: {} },
       },
     ];
   }
@@ -770,6 +820,109 @@ export class MetaToolsProvider {
             {
               type: "text",
               text: JSON.stringify(res, null, 2),
+            },
+          ],
+        };
+      }
+
+      case "studio.metrics.get": {
+        const metrics = this.aggregator.telemetryMetrics;
+        if (!metrics) {
+          throw new Error("Telemetry metrics module is not enabled.");
+        }
+        const serverId = args.server_id ? String(args.server_id) : undefined;
+        const res = serverId
+          ? metrics.getServerSummaries(serverId)
+          : {
+              overview: metrics.getSystemOverview(),
+              summaries: metrics.getAllSummaries(),
+            };
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(res, null, 2),
+            },
+          ],
+        };
+      }
+
+      case "studio.cache.clear": {
+        const cache = this.aggregator.toolCache;
+        if (!cache) {
+          throw new Error("Result cache module is not enabled.");
+        }
+        const serverId = args.server_id ? String(args.server_id) : undefined;
+        if (serverId) {
+          cache.clearServer(serverId);
+        } else {
+          cache.clear();
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ cleared: true, serverId: serverId ?? "all" }, null, 2),
+            },
+          ],
+        };
+      }
+
+      case "studio.circuit.status": {
+        const watchdog = this.aggregator.healthWatchdog;
+        if (!watchdog) {
+          throw new Error("Health watchdog module is not enabled.");
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(watchdog.getHealthSummary(), null, 2),
+            },
+          ],
+        };
+      }
+
+      case "studio.vault.set": {
+        if (!this.secretVault) {
+          throw new Error("Secret vault module is not configured.");
+        }
+        const key = String(args.key ?? "").trim();
+        const value = String(args.value ?? "");
+        const description = args.description ? String(args.description) : undefined;
+        if (!key || !value) {
+          throw new Error("studio.vault.set requires both 'key' and 'value'.");
+        }
+        this.secretVault.setSecret(key, value, description);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  status: "stored",
+                  key,
+                  reference: `vault://${key}`,
+                  message: `Secret stored securely. Reference it in environment variables or API headers as 'vault://${key}'.`,
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      }
+
+      case "studio.vault.list": {
+        if (!this.secretVault) {
+          throw new Error("Secret vault module is not configured.");
+        }
+        const list = this.secretVault.listSecretsMetadata();
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(list, null, 2),
             },
           ],
         };

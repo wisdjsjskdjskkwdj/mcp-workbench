@@ -4,6 +4,8 @@
 *.log
 .workbench_sandbox/
 .workbench_openapi/
+.workbench_vault.json
+.workbench-vault.key
 
 # Temporary client backup files from binder testing
 *.bak

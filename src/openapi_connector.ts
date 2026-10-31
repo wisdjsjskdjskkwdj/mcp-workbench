@@ -3,6 +3,7 @@ import path from "node:path";
 import http from "node:http";
 import https from "node:https";
 import type { WorkbenchRegistry } from "./registry.js";
+import type { SecretVault } from "./secret_vault.js";
 import { assertSafeIdentifier, type JsonSchema, type ToolRecord } from "./types.js";
 
 export interface OpenApiSpecDocument {
@@ -41,6 +42,7 @@ export class OpenApiConnector {
   private readonly registry: WorkbenchRegistry;
   private readonly storageDir: string;
   private readonly endpoints = new Map<string, VirtualEndpointBinding>();
+  public secretVault?: SecretVault;
 
   constructor(registry: WorkbenchRegistry, rootDir: string) {
     this.registry = registry;
@@ -295,10 +297,16 @@ export class OpenApiConnector {
     if (binding.hasJsonBody) {
       headers["Content-Type"] = "application/json";
     }
-    if (binding.auth.type === "bearer" && binding.auth.token) {
-      headers["Authorization"] = `Bearer ${binding.auth.token}`;
-    } else if (binding.auth.type === "api_key_header" && binding.auth.token) {
-      headers[binding.auth.headerName ?? "X-API-Key"] = binding.auth.token;
+
+    let resolvedToken = binding.auth.token;
+    if (resolvedToken && resolvedToken.startsWith("vault://") && this.secretVault) {
+      resolvedToken = this.secretVault.resolveVaultString(resolvedToken);
+    }
+
+    if (binding.auth.type === "bearer" && resolvedToken) {
+      headers["Authorization"] = `Bearer ${resolvedToken}`;
+    } else if (binding.auth.type === "api_key_header" && resolvedToken) {
+      headers[binding.auth.headerName ?? "X-API-Key"] = resolvedToken;
     }
 
     const rawResp = await this.performHttpRequest(

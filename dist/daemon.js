@@ -15,6 +15,11 @@ import { ContextProfileRouter } from "./profile_router.js";
 import { PolicyGuard } from "./policy_guard.js";
 import { SoftwareBridge } from "./software_bridge.js";
 import { BuilderSandbox } from "./builder_sandbox.js";
+import { HealthWatchdog } from "./health_watchdog.js";
+import { ToolResultCache, TokenBucketRateLimiter } from "./cache_limiter.js";
+import { TelemetryMetrics } from "./telemetry_metrics.js";
+import { SecretVault } from "./secret_vault.js";
+import { WebDashboard } from "./web_dashboard.js";
 
 /**
  * Single-Instance Core Daemon v0.0.5 (`mcp-workbenchd`).
@@ -53,12 +58,20 @@ export class WorkbenchDaemon {
     this.token = crypto.randomBytes(24).toString("hex");
     this.adminSecret = crypto.randomBytes(24).toString("hex");
 
+    this.secretVault = new SecretVault(this.rootDir);
     this.registry = new WorkbenchRegistry(this.configPath);
     this.processPool = new ProcessPool(this.registry, this.rootDir);
+    this.processPool.secretVault = this.secretVault;
     this.openApiConnector = new OpenApiConnector(this.registry, this.rootDir);
+    this.openApiConnector.secretVault = this.secretVault;
     this.profileRouter = new ContextProfileRouter(this.registry);
     this.policyGuard = new PolicyGuard(this.adminSecret);
     this.softwareBridge = new SoftwareBridge(this.registry);
+
+    this.healthWatchdog = new HealthWatchdog(this.registry, this.processPool);
+    this.toolCache = new ToolResultCache();
+    this.rateLimiter = new TokenBucketRateLimiter();
+    this.telemetryMetrics = new TelemetryMetrics();
 
     this.aggregator = new McpAggregator(
       this.registry,
@@ -68,6 +81,11 @@ export class WorkbenchDaemon {
       this.policyGuard,
       this.softwareBridge
     );
+    this.aggregator.healthWatchdog = this.healthWatchdog;
+    this.aggregator.toolCache = this.toolCache;
+    this.aggregator.rateLimiter = this.rateLimiter;
+    this.aggregator.telemetryMetrics = this.telemetryMetrics;
+
     this.builderSandbox = new BuilderSandbox(
       this.registry,
       this.aggregator,
@@ -87,7 +105,8 @@ export class WorkbenchDaemon {
       this.profileRouter,
       this.policyGuard,
       this.softwareBridge,
-      this.builderSandbox
+      this.builderSandbox,
+      this.secretVault
     );
     this.gatewayCore = new GatewayCore(
       this.registry,
@@ -274,6 +293,7 @@ export class WorkbenchDaemon {
     }
 
     await this.aggregator.reconcileAll();
+    this.healthWatchdog.startWatchdog();
 
     fs.watchFile(this.configPath, { interval: 250 }, () => {
       if (this.registry.reloadDesiredConfigFromDisk()) {
@@ -299,6 +319,90 @@ export class WorkbenchDaemon {
             notificationsSent: this.notificationLog.length,
           })
         );
+        return;
+      }
+
+      // 1b. Embedded Modern Web Dashboard (`GET /ui`)
+      if (req.method === "GET" && url.pathname === "/ui") {
+        const lockInfo = {
+          pid: process.pid,
+          host: this.host,
+          port: this.port,
+          token: this.token,
+          adminSecret: this.adminSecret,
+          startedAt: new Date().toISOString(),
+          version: "0.0.5",
+        };
+        const html = WebDashboard.renderHtml({
+          lockInfo,
+          registry: this.registry,
+          watchdog: this.healthWatchdog,
+          metrics: this.telemetryMetrics,
+          policyGuard: this.policyGuard,
+          clientBinder: this.clientBinder,
+        });
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(html);
+        return;
+      }
+
+      // 1c. Telemetry Metrics Endpoint (`GET /metrics`)
+      if (req.method === "GET" && url.pathname === "/metrics") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            overview: this.telemetryMetrics.getSystemOverview(),
+            summaries: this.telemetryMetrics.getAllSummaries(),
+          })
+        );
+        return;
+      }
+
+      // 1d. Circuit Breaker Health Endpoint (`GET /health/circuits`)
+      if (req.method === "GET" && url.pathname === "/health/circuits") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(this.healthWatchdog.getHealthSummary()));
+        return;
+      }
+
+      // 1e. Vault Protected Credential Endpoints (`POST /vault/set`, `GET /vault/keys`)
+      if (req.method === "POST" && url.pathname === "/vault/set") {
+        const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
+        const authHeader = String(req.headers["authorization"] ?? "");
+        if (!this.safeCompare(providedSecret, this.adminSecret) && !this.safeCompare(authHeader, `Bearer ${this.token}`)) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or Token" }));
+          return;
+        }
+        try {
+          const body = await this.readRequestBodyWithLimit(req, res);
+          const parsed = JSON.parse(body);
+          if (!parsed.key || typeof parsed.key !== "string" || !parsed.value || typeof parsed.value !== "string") {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "Invalid payload: 'key' and 'value' strings required." }));
+            return;
+          }
+          this.secretVault.setSecret(parsed.key, parsed.value, parsed.description);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ status: "stored", key: parsed.key, reference: `vault://${parsed.key}` }));
+        } catch (err) {
+          if (err?.message === "PAYLOAD_TOO_LARGE") return;
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: `Failed to set secret: ${err.message}` }));
+        }
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/vault/keys") {
+        const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
+        const authHeader = String(req.headers["authorization"] ?? "");
+        if (!this.safeCompare(providedSecret, this.adminSecret) && !this.safeCompare(authHeader, `Bearer ${this.token}`)) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or Token" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(this.secretVault.listSecretsMetadata()));
         return;
       }
 
@@ -556,6 +660,7 @@ export class WorkbenchDaemon {
   }
 
   async stop() {
+    this.healthWatchdog.stopWatchdog();
     fs.unwatchFile(this.configPath);
     for (const client of this.sseClients) {
       client.end();

@@ -7,6 +7,7 @@ import type {
   JsonRpcResponse,
 } from "./types.js";
 import type { WorkbenchRegistry } from "./registry.js";
+import type { SecretVault } from "./secret_vault.js";
 
 interface ManagedProcessEntry {
   config: DesiredServerConfig;
@@ -32,6 +33,7 @@ export class ProcessPool extends EventEmitter {
   private readonly registry: WorkbenchRegistry;
   private readonly baseCwd: string;
   private readonly processes = new Map<string, ManagedProcessEntry>();
+  public secretVault?: SecretVault;
 
   constructor(registry: WorkbenchRegistry, baseCwd: string) {
     super();
@@ -49,9 +51,13 @@ export class ProcessPool extends EventEmitter {
       lastError: null,
     });
 
+    const resolvedEnv = this.secretVault
+      ? this.secretVault.resolveEnvSecrets(config.env ?? {})
+      : (config.env ?? {});
+
     const child = spawn(config.command, config.args, {
       cwd: config.cwd ?? this.baseCwd,
-      env: { ...process.env, ...(config.env ?? {}) },
+      env: { ...process.env, ...resolvedEnv },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });

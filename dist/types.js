@@ -16,3 +16,11 @@ export function assertSafeIdentifier(id, label = "Identifier") {
     );
   }
 }
+
+/** 6. Circuit Breaker & Health Watchdog (Module 6) */
+
+/** 7. Dynamic Cache & Rate Limiter (Module 7) */
+
+/** 8. Telemetry Metrics (Module 8) */
+
+/** 9. Secret Vault (Module 10) */

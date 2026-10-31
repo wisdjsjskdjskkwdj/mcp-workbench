@@ -30,9 +30,13 @@ export class ProcessPool extends EventEmitter {
       lastError: null,
     });
 
+    const resolvedEnv = this.secretVault
+      ? this.secretVault.resolveEnvSecrets(config.env ?? {})
+      : (config.env ?? {});
+
     const child = spawn(config.command, config.args, {
       cwd: config.cwd ?? this.baseCwd,
-      env: { ...process.env, ...(config.env ?? {}) },
+      env: { ...process.env, ...resolvedEnv },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });

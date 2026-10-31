@@ -260,6 +260,27 @@ export class McpAggregator {
       }
     }
 
+    // Step 1b: Avalanche Rate Limiter Check (Module 7)
+    if (this.rateLimiter) {
+      const bucketKey = `${callerPpid ?? "global"}::${tool.serverId}`;
+      const rateCheck = this.rateLimiter.consume(bucketKey);
+      if (!rateCheck.allowed) {
+        throw new Error(
+          `RATE_LIMIT_EXCEEDED: Rate limit exceeded for server '${tool.serverId}'. Try again in ${rateCheck.retryAfterMs}ms.`
+        );
+      }
+    }
+
+    // Step 1c: Circuit Breaker Fail-Fast Check (Module 6)
+    if (this.healthWatchdog) {
+      const healthCheck = this.healthWatchdog.isCallPermitted(tool.serverId);
+      if (!healthCheck.permitted) {
+        throw new Error(
+          healthCheck.reason ?? `CIRCUIT_BREAKER_OPEN: Server '${tool.serverId}' is unhealthy.`
+        );
+      }
+    }
+
     const serverState = this.registry.getRuntimeState(tool.serverId);
     if (!serverState || serverState.phase !== "running") {
       throw new Error(
@@ -284,6 +305,21 @@ export class McpAggregator {
       );
       riskLevel = check.riskLevel;
       decision = check.decision;
+    }
+
+    // Step 3b: Idempotent Result Cache Check (Module 7)
+    if (this.toolCache && decision !== "approved_token") {
+      const cached = this.toolCache.get(tool.serverId, tool.originalName, args);
+      if (cached !== undefined) {
+        if (this.telemetryMetrics) {
+          this.telemetryMetrics.recordCall(tool.serverId, tool.originalName, 0, true, {
+            cacheHit: true,
+            inputChars: JSON.stringify(args).length,
+            outputChars: JSON.stringify(cached).length,
+          });
+        }
+        return cached;
+      }
     }
 
     const startMs = Date.now();
@@ -316,6 +352,23 @@ export class McpAggregator {
         });
       }
 
+      const durationMs = Date.now() - startMs;
+
+      // Telemetry & Watchdog Success Notifications
+      if (this.healthWatchdog) {
+        this.healthWatchdog.recordSuccess(tool.serverId);
+      }
+      if (this.telemetryMetrics) {
+        this.telemetryMetrics.recordCall(tool.serverId, tool.originalName, durationMs, true, {
+          cacheHit: false,
+          inputChars: JSON.stringify(args).length,
+          outputChars: JSON.stringify(result).length,
+        });
+      }
+      if (this.toolCache && riskLevel === "safe" && decision !== "approved_token") {
+        this.toolCache.set(tool.serverId, tool.originalName, args, result);
+      }
+
       // Step 5: Record execution in Flight Recorder
       if (this.policyGuard) {
         this.policyGuard.recordAudit({
@@ -326,13 +379,24 @@ export class McpAggregator {
           riskLevel,
           decision,
           reason: "Executed successfully",
-          durationMs: Date.now() - startMs,
+          durationMs,
           argsPreview: JSON.stringify(args).slice(0, 200),
         });
       }
 
       return result;
     } catch (err) {
+      const durationMs = Date.now() - startMs;
+
+      if (this.healthWatchdog) {
+        this.healthWatchdog.recordFailure(tool.serverId, err?.message);
+      }
+      if (this.telemetryMetrics) {
+        this.telemetryMetrics.recordCall(tool.serverId, tool.originalName, durationMs, false, {
+          inputChars: JSON.stringify(args).length,
+        });
+      }
+
       if (this.policyGuard) {
         this.policyGuard.recordAudit({
           callerPpid,
@@ -342,7 +406,7 @@ export class McpAggregator {
           riskLevel,
           decision: "execution_error",
           reason: `Execution failed: ${err?.message ?? String(err)}`,
-          durationMs: Date.now() - startMs,
+          durationMs,
           argsPreview: JSON.stringify(args).slice(0, 200),
         });
       }
