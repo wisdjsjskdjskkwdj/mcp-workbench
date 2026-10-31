@@ -45,49 +45,7 @@ export class StdioShim {
           fs.readFileSync(this.lockPath, "utf-8")
         ) as DaemonLockInfo;
         if (this.isDaemonAlive(existing) && (await this.checkHealth(existing))) {
-          // Check if code on disk is newer than the running daemon!
-          const daemonDistPath = path.join(this.rootDir, "dist", "daemon.js");
-          let isCodeNewer = false;
-          if (fs.existsSync(daemonDistPath) && existing.startedAt) {
-            const stat = fs.statSync(daemonDistPath);
-            const startedAtMs = new Date(existing.startedAt).getTime();
-            // If dist files were compiled after daemon started (with 1.5s margin)
-            if (stat.mtimeMs > startedAtMs + 1500) {
-              isCodeNewer = true;
-            }
-          }
-
-          if (!isCodeNewer) {
-            return existing;
-          }
-
-          // Hot-recycle stale daemon running outdated code
-          process.stderr.write(
-            `[StdioShim] Code updated on disk since Daemon (PID=${existing.pid}) started. Auto-recycling daemon...\n`
-          );
-          try {
-            if (process.platform === "win32") {
-              execSync(`taskkill /F /PID ${existing.pid}`, { stdio: "ignore" });
-            } else {
-              process.kill(existing.pid, "SIGTERM");
-            }
-          } catch {
-            // ignore
-          }
-          for (let k = 0; k < 20; k++) {
-            await new Promise((r) => setTimeout(r, 100));
-            try {
-              process.kill(existing.pid, 0);
-            } catch {
-              break;
-            }
-          }
-          try {
-            fs.unlinkSync(this.lockPath);
-          } catch {
-            // ignore
-          }
-          await new Promise((r) => setTimeout(r, 200));
+          return existing;
         }
       } catch {
         // Stale or corrupt lockfile

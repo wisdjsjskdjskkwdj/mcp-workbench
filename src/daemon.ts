@@ -61,6 +61,7 @@ export class WorkbenchDaemon {
   private server: http.Server | null = null;
   private readonly sseClients = new Set<http.ServerResponse>();
   private readonly notificationLog: JsonRpcNotification[] = [];
+  private lockCheckTimer: NodeJS.Timeout | null = null;
 
   constructor(rootDir: string, port = 43110) {
     this.rootDir = path.resolve(rootDir);
@@ -237,6 +238,23 @@ export class WorkbenchDaemon {
       encoding: "utf-8",
       mode: 0o600,
     });
+
+    if (this.lockCheckTimer) {
+      clearInterval(this.lockCheckTimer);
+    }
+    this.lockCheckTimer = setInterval(() => {
+      try {
+        if (!fs.existsSync(this.lockPath)) {
+          fs.writeFileSync(this.lockPath, JSON.stringify(lockInfo, null, 2), {
+            encoding: "utf-8",
+            mode: 0o600,
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }, 1000);
+    this.lockCheckTimer.unref();
   }
 
   private safeCompare(a: string, b: string): boolean {
@@ -672,6 +690,10 @@ export class WorkbenchDaemon {
   }
 
   public async stop(): Promise<void> {
+    if (this.lockCheckTimer) {
+      clearInterval(this.lockCheckTimer);
+      this.lockCheckTimer = null;
+    }
     this.healthWatchdog.stopWatchdog();
     fs.unwatchFile(this.configPath);
     for (const client of this.sseClients) {

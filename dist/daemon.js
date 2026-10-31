@@ -49,6 +49,7 @@ export class WorkbenchDaemon {
   server = null;
   sseClients = new Set();
   notificationLog = [];
+  lockCheckTimer = null;
 
   constructor(rootDir, port = 43110) {
     this.rootDir = path.resolve(rootDir);
@@ -225,6 +226,23 @@ export class WorkbenchDaemon {
       encoding: "utf-8",
       mode: 0o600,
     });
+
+    if (this.lockCheckTimer) {
+      clearInterval(this.lockCheckTimer);
+    }
+    this.lockCheckTimer = setInterval(() => {
+      try {
+        if (!fs.existsSync(this.lockPath)) {
+          fs.writeFileSync(this.lockPath, JSON.stringify(lockInfo, null, 2), {
+            encoding: "utf-8",
+            mode: 0o600,
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }, 1000);
+    this.lockCheckTimer.unref();
   }
 
   safeCompare(a, b) {
@@ -660,6 +678,10 @@ export class WorkbenchDaemon {
   }
 
   async stop() {
+    if (this.lockCheckTimer) {
+      clearInterval(this.lockCheckTimer);
+      this.lockCheckTimer = null;
+    }
     this.healthWatchdog.stopWatchdog();
     fs.unwatchFile(this.configPath);
     for (const client of this.sseClients) {
