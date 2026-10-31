@@ -3,7 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import http from "node:http";
 import readline from "node:readline";
-import { spawn } from "node:child_process";
+import { spawn, execSync } from "node:child_process";
 
 /**
  * Lightweight Stdio-to-Daemon Shim v0.0.2 (`mcp-workbench-shim`).
@@ -43,7 +43,41 @@ export class StdioShim {
           fs.readFileSync(this.lockPath, "utf-8")
         );
         if (this.isDaemonAlive(existing) && (await this.checkHealth(existing))) {
-          return existing;
+          // Check if code on disk is newer than the running daemon!
+          const daemonDistPath = path.join(this.rootDir, "dist", "daemon.js");
+          let isCodeNewer = false;
+          if (fs.existsSync(daemonDistPath) && existing.startedAt) {
+            const stat = fs.statSync(daemonDistPath);
+            const startedAtMs = new Date(existing.startedAt).getTime();
+            // If dist files were compiled after daemon started (with 1.5s margin)
+            if (stat.mtimeMs > startedAtMs + 1500) {
+              isCodeNewer = true;
+            }
+          }
+
+          if (!isCodeNewer) {
+            return existing;
+          }
+
+          // Hot-recycle stale daemon running outdated code
+          process.stderr.write(
+            `[StdioShim] Code updated on disk since Daemon (PID=${existing.pid}) started. Auto-recycling daemon...\n`
+          );
+          try {
+            if (process.platform === "win32") {
+              execSync(`taskkill /F /PID ${existing.pid}`, { stdio: "ignore" });
+            } else {
+              process.kill(existing.pid, "SIGTERM");
+            }
+          } catch {
+            // ignore
+          }
+          try {
+            fs.unlinkSync(this.lockPath);
+          } catch {
+            // ignore
+          }
+          await new Promise((r) => setTimeout(r, 200));
         }
       } catch {
         // Stale or corrupt lockfile
@@ -59,7 +93,11 @@ export class StdioShim {
     const orphanedPid = await this.queryOrphanedDaemonPid();
     if (orphanedPid !== null) {
       try {
-        process.kill(orphanedPid, "SIGKILL");
+        if (process.platform === "win32") {
+          execSync(`taskkill /F /PID ${orphanedPid}`, { stdio: "ignore" });
+        } else {
+          process.kill(orphanedPid, "SIGKILL");
+        }
       } catch {
         // ignore
       }

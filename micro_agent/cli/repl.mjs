@@ -1,4 +1,7 @@
 import readline from "node:readline";
+import fs from "node:fs";
+import path from "node:path";
+import { execSync } from "node:child_process";
 import { C, BANNER } from "../core/config.mjs";
 import { handleStatus, handleServers } from "./commands/cmd_status.mjs";
 import { handleTools, handleSearch } from "./commands/cmd_tools.mjs";
@@ -31,7 +34,7 @@ export class ReplSession {
       "help", "status", "servers", "tools", "call", "search", 
       "invoke", "add", "remove", "scan", "bind", "unbind", "test",
       "policy", "bridge", "connector",
-      "history", "snapshot", "diff", "rollback", "undo", "clear", "exit", "quit"
+      "history", "snapshot", "diff", "rollback", "undo", "restart", "clear", "exit", "quit"
     ];
 
     this.rl = readline.createInterface({
@@ -139,6 +142,7 @@ export class ReplSession {
       ["diff [target]", "比对当前工作区与某一快照或版本的代码差异"],
       ["rollback <target>", "一键安全回退到指定快照 (自动创建回退前安全备份)"],
       ["undo", "一键撤销刚才的所有本地临时改动，秒级恢复干净状态"],
+      ["restart", "彻底重启后台网关守护进程并重载最新代码与工具"],
       ["clear", "清空终端屏幕"],
       ["exit / quit", "安全退出控制台"],
     ];
@@ -272,6 +276,40 @@ export class ReplSession {
       case "discard":
         await cmdUndo(this.client);
         break;
+
+      case "restart": {
+        console.log(C.yellow + "🔄 正在重启 MCP Workbench 后台网关守护进程..." + C.reset);
+        const lockPath = path.join(this.rootDir, ".workbench-daemon.lock.json");
+        try {
+          if (fs.existsSync(lockPath)) {
+            const lock = JSON.parse(fs.readFileSync(lockPath, "utf-8"));
+            if (lock && lock.pid) {
+              if (process.platform === "win32") {
+                try { execSync(`taskkill /F /PID ${lock.pid}`, { stdio: "ignore" }); } catch {}
+              } else {
+                try { process.kill(lock.pid, "SIGKILL"); } catch {}
+              }
+            }
+            try { fs.unlinkSync(lockPath); } catch {}
+          }
+        } catch {}
+        try {
+          await this.client.close();
+        } catch {}
+        await new Promise((r) => setTimeout(r, 400));
+        try {
+          await this.client.connect();
+          await this.client.initialize({
+            name: "mcp-workbench-modular-cli",
+            version: "1.0.0",
+          });
+          await this.refreshTools();
+          console.log(C.green + C.bold + `✅ 网关守护进程已成功重启，已载入最新代码并挂载 ${this.tools.size} 个工具！\n` + C.reset);
+        } catch (e) {
+          console.log(C.red + "重启后重连失败: " + e.message + "\n" + C.reset);
+        }
+        break;
+      }
 
       case "clear":
       case "cls":

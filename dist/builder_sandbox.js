@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, execSync } from "node:child_process";
 import readline from "node:readline";
 
 
@@ -185,7 +185,13 @@ rl.on("line", async (line) => {
       }
       return results;
     } finally {
-      child.kill("SIGTERM");
+      if (child.pid) {
+        if (process.platform === "win32") {
+          try { execSync(`taskkill /F /PID ${child.pid}`, { stdio: "ignore" }); } catch {}
+        } else {
+          try { child.kill("SIGKILL"); } catch {}
+        }
+      }
     }
   }
 

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import crypto from "node:crypto";
+import { execSync } from "node:child_process";
 import { WorkbenchRegistry } from "./registry.js";
 import { ProcessPool } from "./process_pool.js";
 import { McpAggregator } from "./aggregator.js";
@@ -107,26 +108,72 @@ export class WorkbenchDaemon {
     );
   }
 
+  verifyDaemonProcess(lock) {
+    return new Promise((resolve) => {
+      let alive = false;
+      try {
+        process.kill(lock.pid, 0);
+        alive = true;
+      } catch {
+        alive = false;
+      }
+      if (!alive) {
+        resolve(false);
+        return;
+      }
+
+      // If PID is alive, confirm it actually responds as a workbench daemon on its port!
+      const req = http.request(
+        {
+          hostname: lock.host,
+          port: lock.port,
+          path: "/health",
+          method: "GET",
+          timeout: 400,
+        },
+        (res) => {
+          let body = "";
+          res.on("data", (chunk) => {
+            body += chunk.toString("utf-8");
+          });
+          res.on("end", () => {
+            try {
+              const data = JSON.parse(body);
+              if (data && data.status === "ok") {
+                resolve(true);
+                return;
+              }
+            } catch {}
+            resolve(false);
+          });
+        }
+      );
+      req.on("error", () => resolve(false));
+      req.on("timeout", () => {
+        req.destroy();
+        resolve(false);
+      });
+      req.end();
+    });
+  }
+
   async acquireSingleInstanceLock() {
     if (fs.existsSync(this.lockPath)) {
       try {
         const existing = JSON.parse(
           fs.readFileSync(this.lockPath, "utf-8")
         );
-        let processAlive = false;
-        try {
-          process.kill(existing.pid, 0);
-          processAlive = true;
-        } catch {
-          processAlive = false;
-        }
-
-        if (processAlive) {
+        const isRunning = await this.verifyDaemonProcess(existing);
+        if (isRunning) {
           throw new Error(
             `ALREADY_RUNNING: MCP Workbench Daemon is already running (PID=${existing.pid}, Port=${existing.port}).`
           );
         }
-        fs.unlinkSync(this.lockPath);
+        try {
+          fs.unlinkSync(this.lockPath);
+        } catch {
+          // ignore
+        }
       } catch (err) {
         if (err instanceof Error && err.message.startsWith("ALREADY_RUNNING:")) {
           throw err;
@@ -160,19 +207,17 @@ export class WorkbenchDaemon {
         const existing = JSON.parse(
           fs.readFileSync(this.lockPath, "utf-8")
         );
-        let alive = false;
-        try {
-          process.kill(existing.pid, 0);
-          alive = true;
-        } catch {
-          alive = false;
-        }
-        if (alive) {
+        const isRunning = await this.verifyDaemonProcess(existing);
+        if (isRunning) {
           throw new Error(
             `ALREADY_RUNNING: MCP Workbench Daemon is already running (PID=${existing.pid}, Port=${existing.port}).`
           );
         }
-        fs.unlinkSync(this.lockPath);
+        try {
+          fs.unlinkSync(this.lockPath);
+        } catch {
+          // ignore
+        }
       } catch (err) {
         if (err instanceof Error && err.message.startsWith("ALREADY_RUNNING:")) {
           throw err;
@@ -232,6 +277,24 @@ export class WorkbenchDaemon {
             })
           );
         }
+        return;
+      }
+
+      // 2b. Out-of-Band Admin Restart Endpoint (`POST /admin/restart`)
+      if (req.method === "POST" && url.pathname === "/admin/restart") {
+        const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
+        const authHeader = String(req.headers["authorization"] ?? "");
+        if (providedSecret !== this.adminSecret && authHeader !== `Bearer ${this.token}`) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or Token" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ restarting: true, pid: process.pid }));
+        setTimeout(async () => {
+          await this.stop();
+          process.exit(0);
+        }, 100);
         return;
       }
 
@@ -358,10 +421,57 @@ export class WorkbenchDaemon {
       res.end(JSON.stringify({ error: "Not found" }));
     });
 
-    await new Promise((resolve, reject) => {
-      this.server.once("error", reject);
-      this.server.listen(this.port, this.host, () => resolve());
-    });
+    try {
+      await new Promise((resolve, reject) => {
+        this.server.once("error", reject);
+        this.server.listen(this.port, this.host, () => resolve());
+      });
+    } catch (listenErr) {
+      if (listenErr && listenErr.code === "EADDRINUSE") {
+        // Attempt to auto-heal: check if an orphaned workbench daemon is squatting on the port
+        const zombiePid = await new Promise((res) => {
+          const req = http.request(
+            { hostname: this.host, port: this.port, path: "/health", method: "GET", timeout: 400 },
+            (resp) => {
+              let body = "";
+              resp.on("data", (chunk) => { body += chunk.toString("utf-8"); });
+              resp.on("end", () => {
+                try {
+                  const data = JSON.parse(body);
+                  if (data && typeof data.pid === "number") {
+                    res(data.pid);
+                    return;
+                  }
+                } catch {}
+                res(null);
+              });
+            }
+          );
+          req.on("error", () => res(null));
+          req.on("timeout", () => { req.destroy(); res(null); });
+          req.end();
+        });
+
+        if (zombiePid !== null && zombiePid !== process.pid) {
+          try {
+            if (process.platform === "win32") {
+              execSync(`taskkill /F /PID ${zombiePid}`, { stdio: "ignore" });
+            } else {
+              process.kill(zombiePid, "SIGKILL");
+            }
+          } catch {}
+          await new Promise((r) => setTimeout(r, 300));
+          await new Promise((resolve, reject) => {
+            this.server.once("error", reject);
+            this.server.listen(this.port, this.host, () => resolve());
+          });
+        } else {
+          throw listenErr;
+        }
+      } else {
+        throw listenErr;
+      }
+    }
 
     await this.acquireSingleInstanceLock();
     return JSON.parse(fs.readFileSync(this.lockPath, "utf-8"));

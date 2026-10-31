@@ -24,8 +24,17 @@ export class SoftwareBridge {
 
   registerPlugin(reg) {
     const existing = this.sessions.get(reg.bridgeId);
-    if (existing && existing.sseRes) {
-      existing.sseRes.end();
+    if (existing) {
+      if (existing.sseRes) {
+        try { existing.sseRes.end(); } catch {}
+      }
+      for (const [, pending] of existing.pendingCalls) {
+        clearTimeout(pending.timer);
+        pending.reject(
+          new Error(`Host software '${reg.softwareName}' reconnected; aborted previous session call.`)
+        );
+      }
+      existing.pendingCalls.clear();
     }
 
     this.sessions.set(reg.bridgeId, {

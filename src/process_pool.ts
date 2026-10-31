@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, execSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
 import { EventEmitter } from "node:events";
 import type {
@@ -178,11 +178,19 @@ export class ProcessPool extends EventEmitter {
     entry.stoppingIntentionally = true;
     return new Promise((resolve) => {
       entry.child.once("exit", () => resolve());
-      entry.child.kill("SIGTERM");
-      setTimeout(() => {
-        if (!entry.child.killed) entry.child.kill("SIGKILL");
-        resolve();
-      }, 1500);
+      if (process.platform === "win32" && entry.child.pid) {
+        try {
+          execSync(`taskkill /F /T /PID ${entry.child.pid}`, { stdio: "ignore" });
+        } catch {
+          entry.child.kill("SIGKILL");
+        }
+      } else {
+        entry.child.kill("SIGTERM");
+        setTimeout(() => {
+          if (!entry.child.killed) entry.child.kill("SIGKILL");
+          resolve();
+        }, 1500);
+      }
     });
   }
 
