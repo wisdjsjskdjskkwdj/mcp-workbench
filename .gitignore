@@ -2,6 +2,8 @@
 .workbench-daemon.lock.json
 *.lock
 *.log
+.workbench_sandbox/
+.workbench_openapi/
 
 # Temporary client backup files from binder testing
 *.bak

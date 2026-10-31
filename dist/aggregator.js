@@ -187,10 +187,11 @@ export class McpAggregator {
     args) {
     const schema = tool.inputSchema;
     if (!schema || schema.type !== "object") return;
+    const safeArgs = (args && typeof args === "object") ? args : {};
 
     const required = schema.required ?? [];
     for (const reqKey of required) {
-      if (!(reqKey in args) || args[reqKey] === undefined) {
+      if (!(reqKey in safeArgs) || safeArgs[reqKey] === undefined) {
         throw new Error(
           `Schema validation failed for '${tool.exposedName}' (${tool.toolId}): missing required parameter '${reqKey}'.`
         );
@@ -198,7 +199,7 @@ export class McpAggregator {
     }
 
     const props = (schema.properties ?? {});
-    for (const [key, value] of Object.entries(args)) {
+    for (const [key, value] of Object.entries(safeArgs)) {
       if (key === "__approval_token") continue;
       const propSchema = props[key];
       if (!propSchema || !propSchema.type) continue;

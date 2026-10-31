@@ -19,6 +19,7 @@ export class StdioShim {
   private readonly lockPath: string;
   private lockInfo: DaemonLockInfo | null = null;
   private sseReq: http.ClientRequest | null = null;
+  private closing = false;
 
   constructor(rootDir: string) {
     this.rootDir = path.resolve(rootDir);
@@ -238,6 +239,7 @@ export class StdioShim {
     });
 
     rl.on("close", () => {
+      this.closing = true;
       if (this.sseReq) this.sseReq.destroy();
       process.exit(0);
     });
@@ -304,6 +306,13 @@ export class StdioShim {
               const jsonPayload = dataLine.slice("data: ".length).trim();
               this.safeWriteStdout(jsonPayload);
             }
+          }
+        });
+        res.on("end", () => {
+          if (!this.closing) {
+            setTimeout(() => {
+              if (!this.closing) void this.subscribeNotifications();
+            }, 1000);
           }
         });
       }
