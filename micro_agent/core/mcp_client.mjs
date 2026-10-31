@@ -23,7 +23,7 @@ export class McpClient extends EventEmitter {
    */
   async connect() {
     return new Promise((resolve, reject) => {
-      this.child = spawn("node", [this.shimScript], {
+      this.child = spawn(process.execPath, [this.shimScript], {
         cwd: this.rootDir,
         env: {
           ...process.env,

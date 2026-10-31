@@ -43,7 +43,7 @@ export class StdioShim {
         const existing = JSON.parse(
           fs.readFileSync(this.lockPath, "utf-8")
         );
-        if (this.isDaemonAlive(existing) && (await this.checkHealth(existing))) {
+        if (await this.checkHealth(existing)) {
           return existing;
         }
       } catch {
@@ -94,14 +94,14 @@ export class StdioShim {
     child.unref();
 
     // Poll until lockfile is written and /health responds
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 150; i++) {
       await new Promise((r) => setTimeout(r, 100));
       if (fs.existsSync(this.lockPath)) {
         try {
           const lock = JSON.parse(
             fs.readFileSync(this.lockPath, "utf-8")
           );
-          if (this.isDaemonAlive(lock) && (await this.checkHealth(lock))) {
+          if (await this.checkHealth(lock)) {
             return lock;
           }
         } catch {

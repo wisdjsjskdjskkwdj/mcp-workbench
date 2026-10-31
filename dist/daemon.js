@@ -664,6 +664,7 @@ export class WorkbenchDaemon {
       }
     }
 
+    await this.acquireSingleInstanceLock();
     await this.aggregator.reconcileAll();
     this.healthWatchdog.startWatchdog();
 
@@ -673,7 +674,6 @@ export class WorkbenchDaemon {
       }
     });
 
-    await this.acquireSingleInstanceLock();
     return JSON.parse(fs.readFileSync(this.lockPath, "utf-8"));
   }
 
