@@ -61,7 +61,7 @@ export class WebConsole {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MCP Workbench Control Center v0.2.0</title>
+  <title>MCP Workbench Control Center v0.3.0</title>
   <style>
     :root {
       --bg: #0f172a;
@@ -154,12 +154,12 @@ export class WebConsole {
 <body>
   <header>
     <div>
-      <h1>MCP Workbench Control Center <span class="badge">v0.2.0 Production</span></h1>
+      <h1>MCP Workbench Control Center <span class="badge">v0.3.0 Production</span></h1>
       <p style="color: var(--muted); font-size: 13px;">Unified 4-Driver Gateway · Live Hold-and-Release Approval · SecretVault · Client Auto-Binder</p>
     </div>
-    <div class="bar">
-      <input id="adminSecret" type="password" placeholder="粘贴 adminSecret" style="width: 280px;" />
-      <button onclick="refreshState()">刷新面板</button>
+    <div class="bar" style="align-items: center;">
+      <span class="badge" style="background: rgba(34, 197, 94, 0.2); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.4); padding: 5px 12px;">● 本地免密直接连接</span>
+      <button onclick="refreshState()">🔄 刷新面板</button>
     </div>
   </header>
 
@@ -235,61 +235,68 @@ export class WebConsole {
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
     }
-    function getSecret() {
-      const val = document.getElementById('adminSecret').value.trim();
-      if (val) sessionStorage.setItem('wb_admin_secret', val);
-      return val;
-    }
     async function adminPost(path, payload) {
-      await fetch(path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Workbench-Admin-Secret': getSecret() },
-        body: JSON.stringify(payload)
-      });
+      try {
+        const res = await fetch(path, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          alert(err.error || '操作失败');
+        }
+      } catch (err) {
+        console.error('adminPost failed:', err);
+      }
       await refreshState();
     }
     async function refreshState() {
-      const res = await fetch('/admin/state', { headers: { 'X-Workbench-Admin-Secret': getSecret() } });
-      if (!res.ok) return;
-      const data = await res.json();
-      document.getElementById('pendingCount').textContent = data.pendingApprovals.length;
-      document.getElementById('serverStats').textContent =
-        'Tools: ' + data.counts.tools + ' | Res: ' + data.counts.resources + ' | Prompts: ' + data.counts.prompts;
+      try {
+        const res = await fetch('/admin/state');
+        if (!res.ok) return;
+        const data = await res.json();
+        document.getElementById('pendingCount').textContent = data.pendingApprovals.length;
+        document.getElementById('serverStats').textContent =
+          'Tools: ' + data.counts.tools + ' | Res: ' + data.counts.resources + ' | Prompts: ' + data.counts.prompts;
 
-      document.getElementById('pendingTable').innerHTML = data.pendingApprovals.map(p =>
-        '<tr><td>' + esc(p.approvalToken) + '</td><td>' + esc(p.targetTool) + '</td><td><code>' + esc(p.argsPreview) + '</code></td>' +
-        '<td><button onclick="adminPost(\'/admin/approve\',{approval_token:\'' + esc(p.approvalToken) + '\'})">批准</button> ' +
-        '<button class="danger" onclick="adminPost(\'/admin/reject\',{approval_token:\'' + esc(p.approvalToken) + '\'})">拒绝</button></td></tr>'
-      ).join('') || '<tr><td colspan="4" style="color:var(--muted)">暂无待审批高危请求</td></tr>';
+        document.getElementById('pendingTable').innerHTML = data.pendingApprovals.map(p =>
+          '<tr><td>' + esc(p.approvalToken) + '</td><td>' + esc(p.targetTool) + '</td><td><code>' + esc(p.argsPreview) + '</code></td>' +
+          '<td><button onclick="adminPost(\'/admin/approve\',{approval_token:\'' + esc(p.approvalToken) + '\'})">批准</button> ' +
+          '<button class="danger" onclick="adminPost(\'/admin/reject\',{approval_token:\'' + esc(p.approvalToken) + '\'})">拒绝</button></td></tr>'
+        ).join('') || '<tr><td colspan="4" style="color:var(--muted)">暂无待审批高危请求</td></tr>';
 
-      document.getElementById('serverTable').innerHTML = data.servers.map(s =>
-        '<tr><td><b>' + esc(s.serverId) + '</b></td><td>' + esc(s.serverType) + '</td><td>' + esc(s.phase) +
-        ' (' + Number(s.restartCount || 0) + ')</td><td>' + esc(s.pid || '-') + '</td>' +
-        '<td><button class="secondary" onclick="adminPost(\'/admin/server-action\',{action:\'restart\',id:\'' + esc(s.serverId) + '\'})">重启</button></td></tr>'
-      ).join('');
+        document.getElementById('serverTable').innerHTML = data.servers.map(s =>
+          '<tr><td><b>' + esc(s.serverId) + '</b></td><td>' + esc(s.serverType) + '</td><td>' + esc(s.phase) +
+          ' (' + Number(s.restartCount || 0) + ')</td><td>' + esc(s.pid || '-') + '</td>' +
+          '<td><button class="secondary" onclick="adminPost(\'/admin/server-action\',{action:\'restart\',id:\'' + esc(s.serverId) + '\'})">重启</button></td></tr>'
+        ).join('');
 
-      document.getElementById('clientTable').innerHTML = (data.clients || []).map(c =>
-        '<tr><td><b>' + esc(c.displayName) + '</b></td><td>' + esc(c.discoveryLayer) + '</td><td>' + esc(c.status) + '</td>' +
-        '<td>' + (c.status === 'bound'
-          ? '<button class="danger" onclick="adminPost(\'/admin/client-action\',{action:\'unbind\',client_id:\'' + esc(c.clientId) + '\'})">解绑还原</button>'
-          : '<button onclick="adminPost(\'/admin/client-action\',{action:\'bind\',client_id:\'' + esc(c.clientId) + '\'})">一键接管</button>') +
-        '</td></tr>'
-      ).join('');
+        document.getElementById('clientTable').innerHTML = (data.clients || []).map(c =>
+          '<tr><td><b>' + esc(c.displayName) + '</b></td><td>' + esc(c.discoveryLayer) + '</td><td>' + esc(c.status) + '</td>' +
+          '<td>' + (c.status === 'bound'
+            ? '<button class="danger" onclick="adminPost(\'/admin/client-action\',{action:\'unbind\',client_id:\'' + esc(c.clientId) + '\'})">解绑还原</button>'
+            : '<button onclick="adminPost(\'/admin/client-action\',{action:\'bind\',client_id:\'' + esc(c.clientId) + '\'})">一键接管</button>') +
+          '</td></tr>'
+        ).join('');
 
-      document.getElementById('policyTable').innerHTML = (data.policyRules || []).map(r =>
-        '<tr><td>' + esc(r.ruleId) + '</td><td><code>' + esc(r.targetTool) + '</code></td><td>' + esc(r.riskLevel) + '</td><td><code>' + esc(r.denyParamRegex || '-') + '</code></td>' +
-        '<td><button class="danger" onclick="adminPost(\'/admin/policy-action\',{action:\'delete\',rule_id:\'' + esc(r.ruleId) + '\'})">删除</button></td></tr>'
-      ).join('');
+        document.getElementById('policyTable').innerHTML = (data.policyRules || []).map(r =>
+          '<tr><td>' + esc(r.ruleId) + '</td><td><code>' + esc(r.targetTool) + '</code></td><td>' + esc(r.riskLevel) + '</td><td><code>' + esc(r.denyParamRegex || '-') + '</code></td>' +
+          '<td><button class="danger" onclick="adminPost(\'/admin/policy-action\',{action:\'delete\',rule_id:\'' + esc(r.ruleId) + '\'})">删除</button></td></tr>'
+        ).join('');
 
-      document.getElementById('secretTable').innerHTML = data.secrets.map(sec =>
-        '<tr><td>' + esc(sec.key) + '</td><td><code>' + esc(sec.placeholder) + '</code></td>' +
-        '<td><button class="danger" onclick="adminPost(\'/admin/secret-delete\',{key:\'' + esc(sec.key) + '\'})">删除</button></td></tr>'
-      ).join('');
+        document.getElementById('secretTable').innerHTML = data.secrets.map(sec =>
+          '<tr><td>' + esc(sec.key) + '</td><td><code>' + esc(sec.placeholder) + '</code></td>' +
+          '<td><button class="danger" onclick="adminPost(\'/admin/secret-delete\',{key:\'' + esc(sec.key) + '\'})">删除</button></td></tr>'
+        ).join('');
 
-      document.getElementById('auditTable').innerHTML = data.recentAuditLogs.slice().reverse().map(a =>
-        '<tr><td>' + esc(a.timestamp.slice(11, 19)) + '</td><td>' + esc(a.toolName) + '</td><td>' + esc(a.riskLevel) + '</td><td>' +
-        esc(a.decision) + '</td><td>' + Number(a.durationMs) + 'ms</td><td><code>' + esc(a.argsPreview) + '</code></td></tr>'
-      ).join('');
+        document.getElementById('auditTable').innerHTML = data.recentAuditLogs.slice().reverse().map(a =>
+          '<tr><td>' + esc(a.timestamp.slice(11, 19)) + '</td><td>' + esc(a.toolName) + '</td><td>' + esc(a.riskLevel) + '</td><td>' +
+          esc(a.decision) + '</td><td>' + Number(a.durationMs) + 'ms</td><td><code>' + esc(a.argsPreview) + '</code></td></tr>'
+        ).join('');
+      } catch (err) {
+        console.error('Failed to refresh state:', err);
+      }
     }
     function addPolicyRule() {
       const ruleId = document.getElementById('polId').value.trim();
@@ -313,19 +320,9 @@ export class WebConsole {
       adminPost('/admin/secrets', { key, value });
       document.getElementById('secVal').value = '';
     }
-    (function initSecretFromUrl() {
-      const params = new URLSearchParams(window.location.search);
-      const urlSec = params.get('admin_secret');
-      if (urlSec) {
-        sessionStorage.setItem('wb_admin_secret', urlSec);
-        window.history.replaceState({}, document.title, '/ui');
-      }
-      const saved = sessionStorage.getItem('wb_admin_secret');
-      if (saved) {
-        document.getElementById('adminSecret').value = saved;
-        refreshState();
-      }
-    })();
+    // Initial fetch + Auto-refresh every 2.5s for live status updates
+    refreshState();
+    setInterval(refreshState, 2500);
   </script>
 </body>
 </html>`;

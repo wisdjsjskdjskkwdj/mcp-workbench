@@ -56,6 +56,7 @@ export declare class WorkbenchDaemon {
     private verifyDaemonProcess;
     private acquireSingleInstanceLock;
     private safeCompare;
+    private isAuthorizedAdmin;
     private readRequestBodyWithLimit;
     start(): Promise<DaemonLockInfo>;
     stop(): Promise<void>;

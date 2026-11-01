@@ -220,6 +220,30 @@ export class WorkbenchDaemon {
             return false;
         return crypto.timingSafeEqual(bufA, bufB);
     }
+    isAuthorizedAdmin(req) {
+        const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
+        if (this.safeCompare(providedSecret, this.adminSecret)) {
+            return true;
+        }
+        // Browser Same-Origin Verification (CSRF protection without annoying random tokens):
+        // 1. Direct browser fetch from /ui will send 'sec-fetch-site: same-origin'
+        // 2. Origin/Referer header must match our local host and port
+        const secFetchSite = String(req.headers["sec-fetch-site"] ?? "").toLowerCase();
+        const origin = String(req.headers["origin"] ?? "").toLowerCase();
+        const referer = String(req.headers["referer"] ?? "").toLowerCase();
+        const expectedLocalOrigins = [
+            `http://127.0.0.1:${this.port}`,
+            `http://localhost:${this.port}`,
+        ];
+        const isLocalOrigin = expectedLocalOrigins.some((exp) => origin === exp || referer.startsWith(exp));
+        if (secFetchSite === "same-origin" && (isLocalOrigin || !origin)) {
+            return true;
+        }
+        if (isLocalOrigin && (secFetchSite === "same-origin" || secFetchSite === "none" || !secFetchSite)) {
+            return true;
+        }
+        return false;
+    }
     readRequestBodyWithLimit(req, res, maxBytes = (Number(process.env.MCP_MAX_BODY_MB) || 64) * 1024 * 1024) {
         return new Promise((resolve, reject) => {
             let received = 0;
@@ -304,10 +328,9 @@ export class WorkbenchDaemon {
                 return;
             }
             if (req.method === "POST" && url.pathname === "/admin/webui") {
-                const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
-                if (!this.safeCompare(providedSecret, this.adminSecret)) {
+                if (!this.isAuthorizedAdmin(req)) {
                     res.writeHead(403, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Invalid Admin Secret" }));
+                    res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or unauthorized origin" }));
                     return;
                 }
                 let body = "";
@@ -320,10 +343,9 @@ export class WorkbenchDaemon {
                 return;
             }
             if (req.method === "GET" && url.pathname === "/admin/state") {
-                const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
-                if (!this.safeCompare(providedSecret, this.adminSecret)) {
+                if (!this.isAuthorizedAdmin(req)) {
                     res.writeHead(403, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Invalid Admin Secret" }));
+                    res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or unauthorized origin" }));
                     return;
                 }
                 res.writeHead(200, { "Content-Type": "application/json" });
@@ -331,13 +353,17 @@ export class WorkbenchDaemon {
                 return;
             }
             if (req.method === "POST" && url.pathname === "/admin/reject") {
-                const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
+                if (!this.isAuthorizedAdmin(req)) {
+                    res.writeHead(403, { "Content-Type": "application/json" });
+                    res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or unauthorized origin" }));
+                    return;
+                }
                 let body = "";
                 for await (const chunk of req)
                     body += chunk;
                 try {
                     const parsed = JSON.parse(body);
-                    const rejected = this.policyGuard.rejectPendingTokenWithAdminSecret(String(parsed.approval_token ?? ""), providedSecret);
+                    const rejected = this.policyGuard.rejectPendingTokenWithAdminSecret(String(parsed.approval_token ?? ""), this.adminSecret);
                     res.writeHead(200, { "Content-Type": "application/json" });
                     res.end(JSON.stringify({ rejected, approvalToken: parsed.approval_token }));
                 }
@@ -350,10 +376,9 @@ export class WorkbenchDaemon {
                 return;
             }
             if (req.method === "POST" && url.pathname === "/admin/secrets") {
-                const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
-                if (!this.safeCompare(providedSecret, this.adminSecret)) {
+                if (!this.isAuthorizedAdmin(req)) {
                     res.writeHead(403, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Invalid Admin Secret" }));
+                    res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or unauthorized origin" }));
                     return;
                 }
                 let body = "";
@@ -366,10 +391,9 @@ export class WorkbenchDaemon {
                 return;
             }
             if (req.method === "POST" && url.pathname === "/admin/secret-delete") {
-                const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
-                if (!this.safeCompare(providedSecret, this.adminSecret)) {
+                if (!this.isAuthorizedAdmin(req)) {
                     res.writeHead(403, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Invalid Admin Secret" }));
+                    res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or unauthorized origin" }));
                     return;
                 }
                 let body = "";
@@ -382,10 +406,9 @@ export class WorkbenchDaemon {
                 return;
             }
             if (req.method === "POST" && url.pathname === "/admin/policy-action") {
-                const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
-                if (!this.safeCompare(providedSecret, this.adminSecret)) {
+                if (!this.isAuthorizedAdmin(req)) {
                     res.writeHead(403, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Invalid Admin Secret" }));
+                    res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or unauthorized origin" }));
                     return;
                 }
                 let body = "";
@@ -412,10 +435,9 @@ export class WorkbenchDaemon {
                 return;
             }
             if (req.method === "POST" && url.pathname === "/admin/server-action") {
-                const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
-                if (!this.safeCompare(providedSecret, this.adminSecret)) {
+                if (!this.isAuthorizedAdmin(req)) {
                     res.writeHead(403, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Invalid Admin Secret" }));
+                    res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or unauthorized origin" }));
                     return;
                 }
                 let body = "";
@@ -429,10 +451,9 @@ export class WorkbenchDaemon {
                 return;
             }
             if (req.method === "POST" && url.pathname === "/admin/client-action") {
-                const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
-                if (!this.safeCompare(providedSecret, this.adminSecret)) {
+                if (!this.isAuthorizedAdmin(req)) {
                     res.writeHead(403, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Invalid Admin Secret" }));
+                    res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or unauthorized origin" }));
                     return;
                 }
                 let body = "";
@@ -493,9 +514,8 @@ export class WorkbenchDaemon {
                 return;
             }
             if (req.method === "GET" && url.pathname === "/vault/keys") {
-                const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
                 const authHeader = String(req.headers["authorization"] ?? "");
-                if (!this.safeCompare(providedSecret, this.adminSecret) && !this.safeCompare(authHeader, `Bearer ${this.token}`)) {
+                if (!this.isAuthorizedAdmin(req) && !this.safeCompare(authHeader, `Bearer ${this.token}`)) {
                     res.writeHead(403, { "Content-Type": "application/json" });
                     res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or Token" }));
                     return;
@@ -506,19 +526,23 @@ export class WorkbenchDaemon {
             }
             // 2. Out-of-Band Human/GUI Admin Approval Endpoint (`POST /admin/approve`)
             if (req.method === "POST" && url.pathname === "/admin/approve") {
-                const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
+                if (!this.isAuthorizedAdmin(req)) {
+                    res.writeHead(403, { "Content-Type": "application/json" });
+                    res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or unauthorized origin" }));
+                    return;
+                }
                 try {
                     const body = await this.readRequestBodyWithLimit(req, res);
                     const parsed = JSON.parse(body);
                     const token = String(parsed.approval_token ?? "");
                     const action = String(parsed.action ?? "approve").toLowerCase();
                     if (action === "reject") {
-                        const rejected = this.policyGuard.rejectPendingTokenWithAdminSecret(token, providedSecret, parsed.reason ? String(parsed.reason) : undefined);
+                        const rejected = this.policyGuard.rejectPendingTokenWithAdminSecret(token, this.adminSecret, parsed.reason ? String(parsed.reason) : undefined);
                         res.writeHead(200, { "Content-Type": "application/json" });
                         res.end(JSON.stringify({ rejected, approvalToken: token }));
                         return;
                     }
-                    const approved = this.policyGuard.approvePendingTokenWithAdminSecret(token, providedSecret);
+                    const approved = this.policyGuard.approvePendingTokenWithAdminSecret(token, this.adminSecret);
                     res.writeHead(200, { "Content-Type": "application/json" });
                     res.end(JSON.stringify({ approved, approvalToken: token }));
                 }
@@ -534,9 +558,8 @@ export class WorkbenchDaemon {
             }
             // 2b. Out-of-Band Admin Restart Endpoint (`POST /admin/restart`)
             if (req.method === "POST" && url.pathname === "/admin/restart") {
-                const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
                 const authHeader = String(req.headers["authorization"] ?? "");
-                if (!this.safeCompare(providedSecret, this.adminSecret) && !this.safeCompare(authHeader, `Bearer ${this.token}`)) {
+                if (!this.isAuthorizedAdmin(req) && !this.safeCompare(authHeader, `Bearer ${this.token}`)) {
                     res.writeHead(403, { "Content-Type": "application/json" });
                     res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or Token" }));
                     return;
