@@ -168,11 +168,11 @@ rl.on("line", async (line) => {
           reject(new Error(`Sandbox self-test timed out on ${method}`));
         }, 3000);
         pending.set(id, {
-          resolve: (val) => {
+          resolve: (val: any) => {
             clearTimeout(timer);
             resolve(val);
           },
-          reject: (err) => {
+          reject: (err: any) => {
             clearTimeout(timer);
             reject(err);
           },
@@ -196,7 +196,7 @@ rl.on("line", async (line) => {
           name: tc.toolName,
           arguments: tc.arguments,
         });
-        const actualText = String(res?.content?.[0]?.text ?? "");
+        const actualText = String((res as any)?.content?.[0]?.text ?? "");
         if (!actualText.includes(tc.expectedSubstring)) {
           throw new Error(
             `Self-test failed for '${tc.toolName}': expected output to contain '${tc.expectedSubstring}', got '${actualText}'.`

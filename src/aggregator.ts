@@ -34,6 +34,9 @@ export class McpAggregator {
   public telemetryMetrics?: TelemetryMetrics;
   private readonly connectingLocks = new Map<string, Promise<ToolRecord[]>>();
   private reconcilePromise: Promise<void> | null = null;
+  public baseRestartDelayMs = 150;
+  public maxAutoRestarts = 5;
+  private readonly restartTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(
     registry: WorkbenchRegistry,
@@ -53,6 +56,43 @@ export class McpAggregator {
     this.processPool.on("downstreamToolsChanged", (serverId: string) => {
       void this.refreshServerTools(serverId);
     });
+
+    this.processPool.on(
+      "unexpectedExit",
+      (evt: Record<string, any>) => {
+        const cfg = this.registry.getDesiredServer(evt.serverId);
+        if (
+          cfg &&
+          cfg.enabled &&
+          cfg.autoRestart !== false &&
+          evt.restartCount <= this.maxAutoRestarts
+        ) {
+          const delay = Math.min(
+            this.baseRestartDelayMs * Math.pow(2, evt.restartCount - 1),
+            5000
+          );
+          const existingTimer = this.restartTimers.get(evt.serverId);
+          if (existingTimer) clearTimeout(existingTimer);
+          const timer = setTimeout(() => {
+            this.restartTimers.delete(evt.serverId);
+            const latestCfg = this.registry.getDesiredServer(evt.serverId);
+            if (latestCfg && latestCfg.enabled) {
+              void this.connectAndDiscoverServer(latestCfg).catch(() => {
+                // Runtime state already updated to failed on error
+              });
+            }
+          }, delay);
+          this.restartTimers.set(evt.serverId, timer);
+        }
+      }
+    );
+  }
+
+  public clearAllRestartTimers(): void {
+    for (const timer of this.restartTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.restartTimers.clear();
   }
 
   public async connectAndDiscoverServer(
@@ -110,7 +150,9 @@ export class McpAggregator {
         protocolVersion: initResult?.protocolVersion ?? "2025-06-18",
       });
 
-      return await this.refreshServerTools(config.id);
+      const tools = await this.refreshServerTools(config.id);
+      await this.refreshServerResourcesAndPrompts(config.id, (initResult as any)?.capabilities);
+      return tools;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.registry.updateRuntimeState(config.id, {
@@ -137,6 +179,97 @@ export class McpAggregator {
 
     const tools = listResp?.tools ?? [];
     return this.registry.registerServerTools(serverId, tools);
+  }
+
+  public async refreshServerResourcesAndPrompts(
+    serverId: string,
+    capabilities?: Record<string, unknown>
+  ): Promise<void> {
+    if (capabilities && capabilities.resources) {
+      try {
+        const resList = (await this.processPool.sendRequest(
+          serverId,
+          "resources/list",
+          {},
+          2000
+        )) as { resources?: Array<any> };
+        if (Array.isArray(resList?.resources)) {
+          this.registry.registerServerResources(serverId, resList.resources);
+        }
+      } catch {
+        // Downstream server does not implement resources/list
+      }
+    }
+
+    if (capabilities && capabilities.prompts) {
+      try {
+        const promptList = (await this.processPool.sendRequest(
+          serverId,
+          "prompts/list",
+          {},
+          2000
+        )) as { prompts?: Array<any> };
+        if (Array.isArray(promptList?.prompts)) {
+          this.registry.registerServerPrompts(serverId, promptList.prompts);
+        }
+      } catch {
+        // Downstream server does not implement prompts/list
+      }
+    }
+  }
+
+  public async readDownstreamResource(
+    exposedUri: string,
+    callerCwd: string | null = null,
+    callerClientName: string | null = null
+  ): Promise<unknown> {
+    const rec = this.registry.resolveResourceByExposedUri(exposedUri);
+    if (!rec) {
+      throw new Error(`Resource '${exposedUri}' not found in Gateway registry.`);
+    }
+    if (this.profileRouter) {
+      const check = this.profileRouter.isServerAllowedForContext(
+        rec.serverId,
+        callerCwd ?? undefined,
+        callerClientName ?? undefined
+      );
+      if (!check.allowed) {
+        throw new Error(
+          `PROFILE_FORBIDDEN[${check.profileId}]: Resource from server '${rec.serverId}' is not permitted in active profile.`
+        );
+      }
+    }
+    return await this.processPool.sendRequest(rec.serverId, "resources/read", {
+      uri: rec.originalUri,
+    });
+  }
+
+  public async getDownstreamPrompt(
+    exposedName: string,
+    promptArgs: Record<string, unknown> = {},
+    callerCwd: string | null = null,
+    callerClientName: string | null = null
+  ): Promise<unknown> {
+    const rec = this.registry.resolvePromptByExposedName(exposedName);
+    if (!rec) {
+      throw new Error(`Prompt '${exposedName}' not found in Gateway registry.`);
+    }
+    if (this.profileRouter) {
+      const check = this.profileRouter.isServerAllowedForContext(
+        rec.serverId,
+        callerCwd ?? undefined,
+        callerClientName ?? undefined
+      );
+      if (!check.allowed) {
+        throw new Error(
+          `PROFILE_FORBIDDEN[${check.profileId}]: Prompt from server '${rec.serverId}' is not permitted in active profile.`
+        );
+      }
+    }
+    return await this.processPool.sendRequest(rec.serverId, "prompts/get", {
+      name: rec.originalName,
+      arguments: promptArgs,
+    });
   }
 
   public async reconcileAll(): Promise<void> {
@@ -326,7 +459,7 @@ export class McpAggregator {
     let riskLevel = "safe";
     let decision = "allowed";
     if (this.policyGuard) {
-      const check = this.policyGuard.verifyCallPermission(
+      const check = await this.policyGuard.verifyCallPermission(
         tool.serverId,
         tool.originalName,
         tool.exposedName,
@@ -339,7 +472,7 @@ export class McpAggregator {
     }
 
     // Step 3b: Idempotent Result Cache Check (Module 7)
-    if (this.toolCache && decision !== "approved_token") {
+    if (this.toolCache && decision !== "approved_token" && decision !== "approved_live_hold") {
       const cached = this.toolCache.get(tool.serverId, tool.originalName, args);
       if (cached !== undefined) {
         if (this.telemetryMetrics) {

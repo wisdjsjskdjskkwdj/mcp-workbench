@@ -9,6 +9,8 @@ import {
   type DesiredServerConfig,
   type ActualServerRuntimeState,
   type ToolRecord,
+  type ResourceRecord,
+  type PromptRecord,
   type JsonSchema,
 } from "./types.js";
 
@@ -22,6 +24,8 @@ export class WorkbenchRegistry extends EventEmitter {
   private readonly runtimeStates = new Map<string, ActualServerRuntimeState>();
   private readonly toolsById = new Map<string, ToolRecord>();
   private readonly toolIdByExposedName = new Map<string, string>();
+  private readonly resourcesByExposedUri = new Map<string, ResourceRecord>();
+  private readonly promptsByExposedName = new Map<string, PromptRecord>();
   private lastSavedSha256 = "";
 
   constructor(configPath: string) {
@@ -89,6 +93,16 @@ export class WorkbenchRegistry extends EventEmitter {
     } catch {
       return false;
     }
+  }
+
+  public isWebUiEnabled(): boolean {
+    return this.desiredConfig.webUiEnabled !== false;
+  }
+
+  public setWebUiEnabled(enabled: boolean): boolean {
+    this.desiredConfig.webUiEnabled = enabled;
+    this.saveDesiredConfigAtomically();
+    return this.isWebUiEnabled();
   }
 
   public getDesiredServers(): DesiredServerConfig[] {
@@ -205,7 +219,85 @@ export class WorkbenchRegistry extends EventEmitter {
     return registered;
   }
 
+  public registerServerResources(
+    serverId: string,
+    rawResources: Array<{
+      uri: string;
+      name: string;
+      description?: string;
+      mimeType?: string;
+    }>
+  ): ResourceRecord[] {
+    for (const [uri, rec] of this.resourcesByExposedUri.entries()) {
+      if (rec.serverId === serverId) this.resourcesByExposedUri.delete(uri);
+    }
+    const out: ResourceRecord[] = [];
+    for (const r of rawResources) {
+      const exposedUri = `mcp-workbench://${serverId}/${r.uri}`;
+      const record: ResourceRecord = {
+        serverId,
+        originalUri: r.uri,
+        exposedUri,
+        name: `[${serverId}] ${r.name}`,
+        description: r.description,
+        mimeType: r.mimeType,
+      };
+      this.resourcesByExposedUri.set(exposedUri, record);
+      out.push(record);
+    }
+    return out;
+  }
+
+  public registerServerPrompts(
+    serverId: string,
+    rawPrompts: Array<{
+      name: string;
+      description?: string;
+      arguments?: Array<{ name: string; description?: string; required?: boolean }>;
+    }>
+  ): PromptRecord[] {
+    for (const [name, rec] of this.promptsByExposedName.entries()) {
+      if (rec.serverId === serverId) this.promptsByExposedName.delete(name);
+    }
+    const out: PromptRecord[] = [];
+    for (const p of rawPrompts) {
+      const exposedName = `${serverId}__${p.name}`;
+      const record: PromptRecord = {
+        serverId,
+        originalName: p.name,
+        exposedName,
+        description: p.description,
+        arguments: p.arguments,
+      };
+      this.promptsByExposedName.set(exposedName, record);
+      out.push(record);
+    }
+    return out;
+  }
+
+  public getAllResources(): ResourceRecord[] {
+    return Array.from(this.resourcesByExposedUri.values());
+  }
+
+  public resolveResourceByExposedUri(exposedUri: string): ResourceRecord | undefined {
+    return this.resourcesByExposedUri.get(exposedUri);
+  }
+
+  public getAllPrompts(): PromptRecord[] {
+    return Array.from(this.promptsByExposedName.values());
+  }
+
+  public resolvePromptByExposedName(exposedName: string): PromptRecord | undefined {
+    return this.promptsByExposedName.get(exposedName);
+  }
+
   public clearServerTools(serverId: string, emitEvent = true): void {
+    for (const [u, r] of this.resourcesByExposedUri.entries()) {
+      if (r.serverId === serverId) this.resourcesByExposedUri.delete(u);
+    }
+    for (const [n, p] of this.promptsByExposedName.entries()) {
+      if (p.serverId === serverId) this.promptsByExposedName.delete(n);
+    }
     let removed = 0;
     for (const [toolId, record] of this.toolsById.entries()) {
       if (record.serverId === serverId) {

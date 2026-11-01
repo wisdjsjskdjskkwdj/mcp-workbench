@@ -25,6 +25,8 @@ import { ToolResultCache, TokenBucketRateLimiter } from "./cache_limiter.js";
 import { TelemetryMetrics } from "./telemetry_metrics.js";
 import { SecretVault } from "./secret_vault.js";
 import { WebDashboard } from "./web_dashboard.js";
+import { CommandResolver } from "./command_resolver.js";
+import { WebConsole } from "./web_console.js";
 
 /**
  * Single-Instance Core Daemon v0.0.5 (`mcp-workbenchd`).
@@ -56,6 +58,8 @@ export class WorkbenchDaemon {
   public readonly toolCache: ToolResultCache;
   public readonly rateLimiter: TokenBucketRateLimiter;
   public readonly telemetryMetrics: TelemetryMetrics;
+  public readonly commandResolver: CommandResolver;
+  public readonly webConsole: WebConsole;
   public readonly connectedClientPids = new Set<number>();
 
   private server: http.Server | null = null;
@@ -71,14 +75,19 @@ export class WorkbenchDaemon {
     this.token = crypto.randomBytes(24).toString("hex");
     this.adminSecret = crypto.randomBytes(24).toString("hex");
 
+    this.commandResolver = new CommandResolver();
     this.secretVault = new SecretVault(this.rootDir);
     this.registry = new WorkbenchRegistry(this.configPath);
-    this.processPool = new ProcessPool(this.registry, this.rootDir);
+    this.processPool = new ProcessPool(this.registry, this.rootDir, this.commandResolver, this.secretVault);
     this.processPool.secretVault = this.secretVault;
     this.openApiConnector = new OpenApiConnector(this.registry, this.rootDir);
     this.openApiConnector.secretVault = this.secretVault;
-    this.profileRouter = new ContextProfileRouter(this.registry);
-    this.policyGuard = new PolicyGuard(this.adminSecret);
+    this.profileRouter = new ContextProfileRouter(this.registry, this.rootDir);
+    this.policyGuard = new PolicyGuard(
+      this.adminSecret,
+      this.secretVault,
+      this.rootDir
+    );
     this.softwareBridge = new SoftwareBridge(this.registry);
 
     this.healthWatchdog = new HealthWatchdog(this.registry, this.processPool);
@@ -125,6 +134,15 @@ export class WorkbenchDaemon {
       this.registry,
       this.aggregator,
       this.metaTools,
+      this.profileRouter
+    );
+
+    this.webConsole = new WebConsole(
+      this.registry,
+      this.policyGuard,
+      this.secretVault,
+      this.clientBinder,
+      this.softwareBridge,
       this.profileRouter
     );
 
@@ -233,7 +251,7 @@ export class WorkbenchDaemon {
       token: this.token,
       adminSecret: this.adminSecret,
       startedAt: new Date().toISOString(),
-      version: "0.0.5",
+      version: "0.3.0",
     };
     fs.writeFileSync(this.lockPath, JSON.stringify(lockInfo, null, 2), {
       encoding: "utf-8",
@@ -333,7 +351,7 @@ export class WorkbenchDaemon {
           JSON.stringify({
             status: "ok",
             pid: process.pid,
-            version: "0.0.5",
+            version: "0.3.0",
             servers: this.registry.getAllRuntimeStates(),
             totalTools: this.registry.getAllTools().length,
             topLevelTools: this.registry.getTopLevelExposedTools().length,
@@ -352,25 +370,174 @@ export class WorkbenchDaemon {
       }
 
       if (req.method === "GET" && url.pathname === "/ui") {
-        const lockInfo: DaemonLockInfo = {
-          pid: process.pid,
-          host: this.host,
-          port: this.port,
-          token: this.token,
-          adminSecret: this.adminSecret,
-          startedAt: new Date().toISOString(),
-          version: "0.0.5",
-        };
-        const html = WebDashboard.renderHtml({
-          lockInfo,
-          registry: this.registry,
-          watchdog: this.healthWatchdog,
-          metrics: this.telemetryMetrics,
-          policyGuard: this.policyGuard,
-          clientBinder: this.clientBinder,
-        });
+        if (!this.registry.isWebUiEnabled()) {
+          res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(
+            JSON.stringify({
+              error: "WEB_UI_DISABLED",
+              message:
+                "Web Console (/ui) is currently disabled. Enable it in the Terminal TUI with '/webui on' or via 'studio__ui__configure'.",
+            })
+          );
+          return;
+        }
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-        res.end(html);
+        res.end(this.webConsole.renderHtmlConsole(this.port));
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/admin/webui") {
+        const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
+        if (!this.safeCompare(providedSecret, this.adminSecret)) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid Admin Secret" }));
+          return;
+        }
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        const parsed = JSON.parse(body);
+        const enabled = this.registry.setWebUiEnabled(Boolean(parsed.enabled));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "ok", webUiEnabled: enabled }));
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/admin/state") {
+        const providedSecret = String(
+          req.headers["x-workbench-admin-secret"] ?? ""
+        );
+        if (!this.safeCompare(providedSecret, this.adminSecret)) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid Admin Secret" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(this.webConsole.getDashboardState()));
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/admin/reject") {
+        const providedSecret = String(
+          req.headers["x-workbench-admin-secret"] ?? ""
+        );
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        try {
+          const parsed = JSON.parse(body);
+          const rejected = this.policyGuard.rejectPendingTokenWithAdminSecret(
+            String(parsed.approval_token ?? ""),
+            providedSecret
+          );
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ rejected, approvalToken: parsed.approval_token }));
+        } catch (err) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              error: err instanceof Error ? err.message : String(err),
+            })
+          );
+        }
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/admin/secrets") {
+        const providedSecret = String(
+          req.headers["x-workbench-admin-secret"] ?? ""
+        );
+        if (!this.safeCompare(providedSecret, this.adminSecret)) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid Admin Secret" }));
+          return;
+        }
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        const parsed = JSON.parse(body);
+        this.secretVault.setSecret(String(parsed.key), String(parsed.value));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "ok", key: parsed.key }));
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/admin/secret-delete") {
+        const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
+        if (!this.safeCompare(providedSecret, this.adminSecret)) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid Admin Secret" }));
+          return;
+        }
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        const parsed = JSON.parse(body);
+        const deleted = this.secretVault.deleteSecret(String(parsed.key ?? ""));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "ok", deleted }));
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/admin/policy-action") {
+        const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
+        if (!this.safeCompare(providedSecret, this.adminSecret)) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid Admin Secret" }));
+          return;
+        }
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        const parsed = JSON.parse(body);
+        if (parsed.action === "delete") {
+          const deleted = this.policyGuard.deletePolicyRule(String(parsed.rule_id ?? ""));
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ status: "ok", deleted }));
+        } else {
+          const rule = this.policyGuard.setPolicyRule({
+            ruleId: String(parsed.rule_id),
+            targetTool: String(parsed.target_tool ?? "*"),
+            riskLevel: parsed.risk_level ?? "safe",
+            denyParamRegex: parsed.deny_param_regex ? String(parsed.deny_param_regex) : undefined,
+            requireApproval: Boolean(parsed.require_approval),
+            waitForApprovalMs: parsed.wait_for_approval_ms ? Number(parsed.wait_for_approval_ms) : undefined,
+          });
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ status: "ok", rule }));
+        }
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/admin/server-action") {
+        const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
+        if (!this.safeCompare(providedSecret, this.adminSecret)) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid Admin Secret" }));
+          return;
+        }
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        const parsed = JSON.parse(body);
+        const srvAction = parsed.action === "remove" ? "studio__server__remove" : "studio__server__restart";
+        const rpcOut = await this.metaTools.executeMetaTool(srvAction, { id: parsed.id });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "ok", result: rpcOut }));
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/admin/client-action") {
+        const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
+        if (!this.safeCompare(providedSecret, this.adminSecret)) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid Admin Secret" }));
+          return;
+        }
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        const parsed = JSON.parse(body);
+        const cliAction = parsed.action === "unbind" ? "studio__client__unbind" : "studio__client__bind";
+        const rpcOut = await this.metaTools.executeMetaTool(cliAction, {
+          client_id: parsed.client_id,
+          manual_path: parsed.manual_path,
+        });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "ok", result: rpcOut }));
         return;
       }
 
@@ -742,7 +909,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     .start()
     .then((lock) => {
       console.log(
-        `[mcp-workbenchd v0.0.5] Listening on http://${lock.host}:${lock.port}/mcp (PID=${lock.pid})`
+        `[mcp-workbenchd v0.3.0] Listening on http://${lock.host}:${lock.port}/mcp (PID=${lock.pid})`
       );
     })
     .catch((err) => {

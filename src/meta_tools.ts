@@ -67,6 +67,50 @@ export class MetaToolsProvider {
   public getMetaToolDefinitions(): MetaToolDefinition[] {
     return [
       {
+        name: "studio__ui__configure",
+        description:
+          "Enable or disable the built-in Web Console (/ui) at runtime without restarting the Daemon, or query current UI status.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            web_ui_enabled: {
+              type: "boolean",
+              description: "Set true to enable http://127.0.0.1:<port>/ui, or false to disable web access (TUI remains active)",
+            },
+          },
+        },
+      },
+      {
+        name: "studio__secret__set",
+        description:
+          "Store an encrypted secret in the local AES-256-GCM SecretVault so configs can reference '$secret:KEY_NAME' without plaintext exposure.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            key: { type: "string", description: "Secret key identifier (e.g. 'CRM_API_TOKEN')" },
+            value: { type: "string", description: "Secret plaintext value to encrypt at rest" },
+          },
+          required: ["key", "value"],
+        },
+      },
+      {
+        name: "studio__secret__list",
+        description:
+          "List all secret key names and their '$secret:KEY' placeholders stored in SecretVault (values are never returned).",
+        inputSchema: { type: "object", properties: {} },
+      },
+      {
+        name: "studio__secret__delete",
+        description: "Delete a secret key from the local SecretVault.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            key: { type: "string", description: "Secret key identifier to delete" },
+          },
+          required: ["key"],
+        },
+      },
+      {
         name: "studio__client__scan",
         description:
           "Scan the machine using the 4-Layer Pre-Bind Discovery Funnel (Standard Paths, Install Pre-Provisioning, OS Runtime Process Table, Manual Path) to locate AI Agents.",
@@ -215,6 +259,7 @@ export class MetaToolsProvider {
             risk_level: { type: "string", description: "'safe' | 'mutating' | 'destructive'" },
             deny_param_regex: { type: "string", description: "Forbidden parameter regex pattern" },
             require_approval: { type: "boolean", description: "Require one-time human approval token before execution" },
+            wait_for_approval_ms: { type: "number", description: "Optional synchronous hold window (in ms) to wait for human approval in-flight before returning an error." },
           },
           required: ["rule_id", "target_tool", "risk_level"],
         },
@@ -365,6 +410,78 @@ export class MetaToolsProvider {
     const name = rawName.replace(/^studio__/, "studio.").replace(/__/g, ".");
 
     switch (name) {
+      case "studio.ui.configure": {
+        if (args.web_ui_enabled !== undefined) {
+          this.registry.setWebUiEnabled(Boolean(args.web_ui_enabled));
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                status: "ok",
+                webUiEnabled: this.registry.isWebUiEnabled(),
+              }),
+            },
+          ],
+        };
+      }
+
+      case "studio.secret.set": {
+        if (!this.secretVault) {
+          throw new Error("SecretVault is not attached.");
+        }
+        const key = String(args.key ?? "").trim();
+        const val = String(args.value ?? "");
+        this.secretVault.setSecret(key, val);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                status: "secret_encrypted",
+                key,
+                placeholder: `$secret:${key}`,
+              }),
+            },
+          ],
+        };
+      }
+
+      case "studio.secret.list": {
+        if (!this.secretVault) {
+          throw new Error("SecretVault is not attached.");
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                { secrets: this.secretVault.listSecretKeys() },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      }
+
+      case "studio.secret.delete": {
+        if (!this.secretVault) {
+          throw new Error("SecretVault is not attached.");
+        }
+        const key = String(args.key ?? "").trim();
+        const deleted = this.secretVault.deleteSecret(key);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ status: "secret_deleted", key, deleted }),
+            },
+          ],
+        };
+      }
+
       case "studio.connector.import_openapi": {
         if (!this.openApiConnector) {
           throw new Error("OpenApiConnector is not attached.");
@@ -440,6 +557,7 @@ export class MetaToolsProvider {
             ? String(args.deny_param_regex)
             : undefined,
           requireApproval: Boolean(args.require_approval),
+          waitForApprovalMs: args.wait_for_approval_ms ? Number(args.wait_for_approval_ms) : undefined,
         });
         return {
           content: [

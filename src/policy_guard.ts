@@ -1,5 +1,8 @@
+import fs from "node:fs";
+import path from "node:path";
 import crypto from "node:crypto";
 import { assertSafeIdentifier } from "./types.js";
+import type { SecretVault } from "./secret_vault.js";
 
 export type RiskLevel = "safe" | "mutating" | "destructive";
 
@@ -9,6 +12,7 @@ export interface PolicyRule {
   riskLevel: RiskLevel;
   denyParamRegex?: string;
   requireApproval?: boolean;
+  waitForApprovalMs?: number;
 }
 
 export interface PendingApprovalRecord {
@@ -17,6 +21,7 @@ export interface PendingApprovalRecord {
   argsPreview: string;
   createdAt: string;
   approved: boolean;
+  rejected?: boolean;
 }
 
 export interface AuditLogEntry {
@@ -27,27 +32,82 @@ export interface AuditLogEntry {
   serverId: string;
   toolName: string;
   riskLevel: RiskLevel;
-  decision: "allowed" | "blocked_regex" | "blocked_approval_required" | "approved_token" | "blocked_profile";
+  decision:
+    | "allowed"
+    | "blocked_regex"
+    | "blocked_approval_required"
+    | "approved_token"
+    | "approved_live_hold"
+    | "rejected_by_admin"
+    | "blocked_profile"
+    | "blocked_admin_rejected";
   reason: string;
   durationMs: number;
   argsPreview: string;
 }
 
 /**
- * Module 3 (v0.0.5): Permission Firewall, Parameter Sandbox Fence & Out-of-Band Human Approval Gate (`PolicyGuard`).
- * Fixes v0.0.4 flaws:
- * 1. Agents CANNOT self-approve destructive tokens without the Daemon's `adminSecret` (or via `POST /admin/approve`).
- * 2. Evaluates ALL matching `denyParamRegex` fences in Pass 1 before checking or consuming any approval token in Pass 2.
+ * Module 3 (v0.3.0 Production Hardened): Permission Firewall, Parameter Sandbox Fence,
+ * Hold-and-Release Approval Gate & Flight Recorder (`PolicyGuard`).
+ * Features:
+ * 1. Atomic disk persistence in `.workbench-policies.json` so security rules survive Daemon restarts.
+ * 2. Agents CANNOT self-approve destructive tokens without the Daemon's `adminSecret` (or via `POST /admin/approve`).
+ * 3. Evaluates ALL matching `denyParamRegex` fences in Pass 1 before checking or consuming any approval token in Pass 2.
+ * 4. Dual-mode Human-in-the-Loop approval:
+ *    - Synchronous Hold-and-Release (`waitForApprovalMs > 0`): suspends the RPC call in-flight and immediately resumes
+ *      when the human clicks Approve in `/ui` or TUI (or throws `APPROVAL_REJECTED` if human clicks Reject).
+ *    - Async Token Fallback: issues one-time `approvalToken` when `waitForApprovalMs` is 0 or expires.
  */
 export class PolicyGuard {
   private readonly adminSecret: string;
+  private readonly storagePath: string;
   private readonly rules = new Map<string, PolicyRule>();
   private readonly pendingApprovals = new Map<string, PendingApprovalRecord>();
   private readonly approvedTokens = new Set<string>();
+  private readonly rejectedTokens = new Set<string>();
+  private readonly approvalWaiters = new Map<
+    string,
+    Array<{ resolve: (decision: string) => void }>
+  >();
   private readonly auditLog: AuditLogEntry[] = [];
+  public secretVault?: SecretVault;
 
-  constructor(adminSecret: string) {
+  constructor(
+    adminSecret: string,
+    secretVault?: SecretVault,
+    rootDir?: string
+  ) {
     this.adminSecret = adminSecret;
+    this.secretVault = secretVault;
+    this.storagePath = path.join(
+      path.resolve(rootDir ?? process.cwd()),
+      ".workbench-policies.json"
+    );
+    this.loadFromDisk();
+  }
+
+  private loadFromDisk(): void {
+    if (!fs.existsSync(this.storagePath)) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.storagePath, "utf-8")) as {
+        rules?: PolicyRule[];
+      };
+      for (const r of raw.rules ?? []) {
+        this.rules.set(r.ruleId, r);
+      }
+    } catch {
+      // ignore corrupt file
+    }
+  }
+
+  private saveToDisk(): void {
+    const tmpPath = `${this.storagePath}.tmp.${process.pid}`;
+    const payload = {
+      version: "0.3.0",
+      rules: Array.from(this.rules.values()),
+    };
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf-8");
+    fs.renameSync(tmpPath, this.storagePath);
   }
 
   public setPolicyRule(rule: PolicyRule): PolicyRule {
@@ -69,7 +129,16 @@ export class PolicyGuard {
       }
     }
     this.rules.set(rule.ruleId, rule);
+    this.saveToDisk();
     return rule;
+  }
+
+  public deletePolicyRule(ruleId: string): boolean {
+    const deleted = this.rules.delete(ruleId);
+    if (deleted) {
+      this.saveToDisk();
+    }
+    return deleted;
   }
 
   public listPolicyRules(): PolicyRule[] {
@@ -99,6 +168,12 @@ export class PolicyGuard {
     }
     rec.approved = true;
     this.approvedTokens.add(approvalToken);
+
+    const waiters = this.approvalWaiters.get(approvalToken) ?? [];
+    this.approvalWaiters.delete(approvalToken);
+    for (const w of waiters) {
+      w.resolve("approved");
+    }
     return true;
   }
 
@@ -119,8 +194,17 @@ export class PolicyGuard {
     if (!rec) {
       return false;
     }
+    rec.rejected = true;
+    this.rejectedTokens.add(approvalToken);
     this.pendingApprovals.delete(approvalToken);
     this.approvedTokens.delete(approvalToken);
+
+    const waiters = this.approvalWaiters.get(approvalToken) ?? [];
+    this.approvalWaiters.delete(approvalToken);
+    for (const w of waiters) {
+      w.resolve("rejected");
+    }
+
     this.recordAudit({
       callerPpid: null,
       callerCwd: null,
@@ -139,14 +223,14 @@ export class PolicyGuard {
     return this.auditLog.slice(-limit);
   }
 
-  public verifyCallPermission(
+  public async verifyCallPermission(
     serverId: string,
     originalName: string,
     exposedName: string,
     args: Record<string, unknown>,
     callerPpid: number | null = null,
     callerCwd: string | null = null
-  ): Record<string, string> {
+  ): Promise<Record<string, string>> {
     const cleanArgs = { ...args };
     delete cleanArgs.__approval_token;
     const serializedArgs = JSON.stringify(cleanArgs);
@@ -163,10 +247,14 @@ export class PolicyGuard {
     }
 
     let highestRisk: RiskLevel = "safe";
+    let maxWaitMs = 0;
     for (const rule of matchingRules) {
       if (rule.riskLevel === "destructive") highestRisk = "destructive";
       else if (rule.riskLevel === "mutating" && highestRisk === "safe") {
         highestRisk = "mutating";
+      }
+      if (rule.waitForApprovalMs && rule.waitForApprovalMs > maxWaitMs) {
+        maxWaitMs = rule.waitForApprovalMs;
       }
     }
 
@@ -201,7 +289,7 @@ export class PolicyGuard {
       }
     }
 
-    // Pass 2: Evaluate Human-in-the-Loop Approval Gate
+    // Pass 2: Evaluate Human-in-the-Loop Approval Gate (Supports both Hold-and-Release and Async Token)
     const needsApproval = matchingRules.some(
       (r) => r.requireApproval || r.riskLevel === "destructive"
     );
@@ -210,6 +298,13 @@ export class PolicyGuard {
         typeof args.__approval_token === "string"
           ? args.__approval_token
           : undefined;
+
+      if (providedToken && this.rejectedTokens.has(providedToken)) {
+        this.rejectedTokens.delete(providedToken);
+        throw new Error(
+          `APPROVAL_REJECTED[${providedToken}]: The administrator explicitly rejected this destructive tool call.`
+        );
+      }
 
       if (providedToken && this.approvedTokens.has(providedToken)) {
         this.approvedTokens.delete(providedToken);
@@ -232,7 +327,51 @@ export class PolicyGuard {
         argsPreview: serializedArgs.slice(0, 200),
         createdAt: new Date().toISOString(),
         approved: false,
+        rejected: false,
       });
+
+      // Synchronous Hold-and-Release Mode: wait up to `maxWaitMs` for human click in `/ui` or TUI `/approve`
+      if (maxWaitMs > 0) {
+        const holdDecision = await new Promise<string>((resolve) => {
+          const timer = setTimeout(() => {
+            resolve("timeout");
+          }, maxWaitMs);
+
+          const list = this.approvalWaiters.get(approvalToken) ?? [];
+          list.push({
+            resolve: (dec) => {
+              clearTimeout(timer);
+              resolve(dec);
+            },
+          });
+          this.approvalWaiters.set(approvalToken, list);
+        });
+
+        if (holdDecision === "approved") {
+          this.approvedTokens.delete(approvalToken);
+          this.pendingApprovals.delete(approvalToken);
+          delete args.__approval_token;
+          return { riskLevel: highestRisk, decision: "approved_live_hold" };
+        }
+
+        if (holdDecision === "rejected") {
+          this.rejectedTokens.delete(approvalToken);
+          this.recordAudit({
+            callerPpid,
+            callerCwd,
+            serverId,
+            toolName: exposedName,
+            riskLevel: highestRisk,
+            decision: "rejected_by_admin",
+            reason: `Rejected live by admin (${approvalToken})`,
+            durationMs: 0,
+            argsPreview: serializedArgs.slice(0, 200),
+          });
+          throw new Error(
+            `APPROVAL_REJECTED[${approvalToken}]: The administrator explicitly rejected this operation.`
+          );
+        }
+      }
 
       this.recordAudit({
         callerPpid,
@@ -266,10 +405,15 @@ export class PolicyGuard {
 
   public recordAudit(entry: Record<string, any>): AuditLogEntry {
     this.sweepExpiredApprovals();
+    const safePreview =
+      typeof entry.argsPreview === "string" && this.secretVault
+        ? this.secretVault.redactSecrets(entry.argsPreview)
+        : entry.argsPreview;
     const full: any = {
       auditId: `aud_${this.auditLog.length + 1}`,
       timestamp: new Date().toISOString(),
       ...entry,
+      argsPreview: safePreview,
     };
     this.auditLog.push(full);
     const maxAuditLogs = Number(process.env.MCP_MAX_AUDIT_LOGS) || 5000;

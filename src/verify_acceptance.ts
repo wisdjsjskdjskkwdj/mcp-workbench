@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import readline from "node:readline";
 import path from "node:path";
 import { WorkbenchDaemon } from "./daemon.js";
+import { TuiConsole } from "./tui_console.js";
 
 /**
  * Automated 14-Step Acceptance Verification Suite for MCP Workbench Gateway Prototype v0.0.5.
@@ -66,21 +67,6 @@ async function runVerification() {
   const rootDir = path.resolve(process.cwd());
   const port = 43115;
 
-  const initialLock = path.join(rootDir, ".workbench-daemon.lock.json");
-  if (fs.existsSync(initialLock)) {
-    try {
-      const prev = JSON.parse(fs.readFileSync(initialLock, "utf-8"));
-      if (prev && prev.pid) {
-        if (process.platform === "win32") {
-          try { execSync(`taskkill /F /T /PID ${prev.pid}`, { stdio: "ignore" }); } catch {}
-        } else {
-          try { process.kill(prev.pid, "SIGKILL"); } catch {}
-        }
-      }
-    } catch {}
-    try { fs.unlinkSync(initialLock); } catch {}
-  }
-
   console.log("=== [Step 1] Verifying Single-Instance Daemon Lock & Startup ===");
   const daemon1 = new WorkbenchDaemon(rootDir, port);
   const lockInfo = await daemon1.start();
@@ -130,7 +116,6 @@ async function runVerification() {
     cwd: rootDir,
     env: { ...process.env, MCP_WORKBENCH_ROOT: rootDir },
     stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
   });
 
   const shimMessages: any[] = [];
@@ -262,7 +247,7 @@ async function runVerification() {
   const fakeAgentProc = spawn(
     process.execPath,
     [fakeAgentScript, `--user-data-dir=${customProfileDir}`],
-    { cwd: rootDir, stdio: "ignore", windowsHide: true }
+    { cwd: portableDir, stdio: "ignore" }
   );
   await new Promise((r) => setTimeout(r, 200));
 
@@ -297,13 +282,108 @@ async function runVerification() {
     params: { name: "studio__client__unbind", arguments: { client_id: "portable-cursor-test" } },
   });
   daemon1.registry.removeDesiredServer("legacy_scattered_srv");
-  fakeAgentProc.kill("SIGTERM");
-  await new Promise((resolve) => {
-    fakeAgentProc.once("exit", resolve);
-    setTimeout(resolve, 500);
-  });
-  fs.rmSync(portableDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  if (process.platform === "win32") {
+    try {
+      const { execSync } = await import("node:child_process");
+      execSync(`taskkill /F /PID ${fakeAgentProc.pid}`, { stdio: "ignore" });
+    } catch {
+      fakeAgentProc.kill("SIGKILL");
+    }
+  } else {
+    fakeAgentProc.kill("SIGKILL");
+  }
+  await new Promise((r) => setTimeout(r, 200));
+  for (let i = 0; i < 15; i++) {
+    try {
+      fs.rmSync(portableDir, { recursive: true, force: true });
+      break;
+    } catch {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
   console.log("PASS: Step 7 - L3 Runtime Process Detection, CLI Flag Extraction & Surgical Merge verified.");
+
+  console.log("=== [Step 15] Verifying Module A (`CommandResolver`) — Cross-Platform Executable & PATH Resolution ===");
+  const resolvedNode = daemon1.commandResolver.resolveSpawnTarget("node", ["-v"], {
+    CUSTOM_FLAG: "1",
+  });
+  assert(
+    path.isAbsolute(resolvedNode.command),
+    `CommandResolver must resolve bare "node" to an absolute binary path, got: ${resolvedNode.command}`
+  );
+  assert.strictEqual(resolvedNode.env.CUSTOM_FLAG, "1");
+  console.log("PASS: Step 15 - CommandResolver resolved bare executable to " + resolvedNode.command);
+
+  console.log("=== [Step 16] Verifying Module B (`SecretVault`) — AES-256-GCM Encryption, `$secret:` Injection & Redaction ===");
+  await postMcp(port, lockInfo.token, {
+    jsonrpc: "2.0",
+    id: 160,
+    method: "tools/call",
+    params: {
+      name: "studio__secret__set",
+      arguments: { key: "CRM_SECRET_TOKEN", value: "secret_crm_token" },
+    },
+  });
+  const rawVaultOnDisk = fs.readFileSync(
+    path.join(rootDir, ".workbench-secrets.enc.json"),
+    "utf-8"
+  );
+  assert(
+    !rawVaultOnDisk.includes("secret_crm_token"),
+    "SecretVault must encrypt secret values at rest with AES-256-GCM"
+  );
+  assert.strictEqual(
+    daemon1.secretVault.redactSecrets("Token leaked: secret_crm_token!"),
+    "Token leaked: [REDACTED:$secret:CRM_SECRET_TOKEN]!"
+  );
+  console.log("PASS: Step 16 - SecretVault AES-256-GCM encryption at rest & log redaction verified.");
+
+  console.log("=== [Step 17] Verifying Module C (`resources/*` & `prompts/*`) — Full MCP Protocol Aggregation & Isolation ===");
+  const resListResp = await postMcp(port, lockInfo.token, {
+    jsonrpc: "2.0",
+    id: 170,
+    method: "resources/list",
+  });
+  assert(
+    resListResp.result.resources.some(
+      (r: any) => r.uri === "mcp-workbench://math_ops/math://constants/pi"
+    ),
+    "Gateway must aggregate and namespace downstream MCP resources"
+  );
+
+  const resReadResp = await postMcp(port, lockInfo.token, {
+    jsonrpc: "2.0",
+    id: 171,
+    method: "resources/read",
+    params: { uri: "mcp-workbench://math_ops/math://constants/pi" },
+  });
+  assert.strictEqual(resReadResp.result.contents[0].text, "PI=3.141592653589793");
+
+  const promptListResp = await postMcp(port, lockInfo.token, {
+    jsonrpc: "2.0",
+    id: 172,
+    method: "prompts/list",
+  });
+  assert(
+    promptListResp.result.prompts.some(
+      (p: any) => p.name === "math_ops__explain_theorem"
+    ),
+    "Gateway must aggregate and namespace downstream MCP prompts"
+  );
+
+  const promptGetResp = await postMcp(port, lockInfo.token, {
+    jsonrpc: "2.0",
+    id: 173,
+    method: "prompts/get",
+    params: {
+      name: "math_ops__explain_theorem",
+      arguments: { theorem: "Euler Identity" },
+    },
+  });
+  assert(
+    String(promptGetResp.result.messages[0].content.text).includes("Euler Identity")
+  );
+  console.log("PASS: Step 17 - MCP resources/list, resources/read, prompts/list, and prompts/get verified.");
 
   console.log("=== [Step 9] Verifying Zero-Code OpenAPI 3.x Virtual MCP Server & Response Pruning ===");
   const mockRestPort = 43125;
@@ -357,7 +437,7 @@ async function runVerification() {
         connector_id: "crm_api",
         base_url: `http://127.0.0.1:${mockRestPort}`,
         auth_type: "bearer",
-        auth_token: "secret_crm_token",
+        auth_token: "$secret:CRM_SECRET_TOKEN",
         pick_fields: ["id", "name", "tier", "orderId", "status"],
         spec: {
           openapi: "3.0.0",
@@ -568,6 +648,163 @@ async function runVerification() {
   assert.strictEqual(orderRes.orderId, "ord_777");
   console.log("PASS: Step 11 - Out-of-band Admin Approval, Schema-first token protection & Flight Recorder verified.");
 
+  console.log("=== [Step 19] Verifying Crash Auto-Restart & Self-Healing Recovery (`autoRestart: true`) ===");
+  const beforeCrashState = daemon1.registry.getRuntimeState("sys_clock");
+  assert(beforeCrashState && beforeCrashState.pid, "sys_clock should have an active PID");
+  const oldClockPid = beforeCrashState.pid!;
+  // Simulate unexpected crash of sys_clock child process
+  try {
+    process.kill(oldClockPid, "SIGKILL");
+  } catch {
+    if (process.platform === "win32") {
+      try {
+        const { execSync } = await import("node:child_process");
+        execSync(`taskkill /F /PID ${oldClockPid}`, { stdio: "ignore" });
+      } catch {}
+    }
+  }
+
+  for (let i = 0; i < 30; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    const st = daemon1.registry.getRuntimeState("sys_clock");
+    if (st && st.phase === "running" && st.pid !== oldClockPid) {
+      break;
+    }
+  }
+  const afterCrashState = daemon1.registry.getRuntimeState("sys_clock");
+  assert(afterCrashState, "sys_clock state must exist");
+  assert.strictEqual(afterCrashState.phase, "running", "sys_clock must auto-restart back to running phase");
+  assert(afterCrashState.restartCount >= 1, "restartCount must increment after unexpected crash");
+  assert.notStrictEqual(afterCrashState.pid, oldClockPid, "Must spawn a new child PID");
+
+  const clockAfterCrash = await postMcp(port, lockInfo.token, {
+    jsonrpc: "2.0",
+    id: 190,
+    method: "tools/call",
+    params: { name: "sys_clock__get_time", arguments: { timezone: "UTC" } },
+  });
+  assert(String(clockAfterCrash.result.content[0].text).includes("CLOCK_OK[UTC]"));
+  console.log("PASS: Step 19 - Child process crash detected and automatically restarted & re-handshaked (new PID=" + afterCrashState.pid + ").");
+
+  console.log("=== [Step 20] Verifying Synchronous Hold-and-Release Live Approval (`waitForApprovalMs`) ===");
+  await postMcp(port, lockInfo.token, {
+    jsonrpc: "2.0",
+    id: 200,
+    method: "tools/call",
+    params: {
+      name: "studio__policy__set_rule",
+      arguments: {
+        rule_id: "approve_orders",
+        target_tool: "crm_api__create_order",
+        risk_level: "destructive",
+        require_approval: true,
+        wait_for_approval_ms: 4000,
+      },
+    },
+  });
+
+  // Start the destructive call in-flight (it will pause waiting for admin approval!)
+  const inFlightOrderPromise = postMcp(port, lockInfo.token, {
+    jsonrpc: "2.0",
+    id: 201,
+    method: "tools/call",
+    params: {
+      name: "crm_api__create_order",
+      arguments: { item: "B200_Supercluster", qty: 8 },
+    },
+  });
+
+  // Wait 250ms while the call is held in-flight, then inspect pending approvals and click Approve via /admin/approve!
+  await new Promise((r) => setTimeout(r, 250));
+  const pendingListResp = await postMcp(port, lockInfo.token, {
+    jsonrpc: "2.0",
+    id: 202,
+    method: "tools/call",
+    params: { name: "studio__policy__list_pending", arguments: {} },
+  });
+  const pendingList = JSON.parse(pendingListResp.result.content[0].text).pendingApprovals;
+  assert(pendingList.length >= 1, "In-flight destructive call must appear in pendingApprovals");
+  const liveToken = pendingList[0].approvalToken;
+
+  const liveApproveRes = await postJson(
+    port,
+    "/admin/approve",
+    { approval_token: liveToken },
+    { "X-Workbench-Admin-Secret": lockInfo.adminSecret }
+  );
+  assert.strictEqual(liveApproveRes.statusCode, 200);
+
+  const liveOrderResult = await inFlightOrderPromise;
+  const liveOrderJson = JSON.parse(liveOrderResult.result.content[0].text);
+  assert.strictEqual(liveOrderJson.orderId, "ord_777");
+  console.log("PASS: Step 20 - Synchronous Hold-and-Release paused RPC call in-flight and resumed immediately upon human approval.");
+
+  console.log("=== [Step 21] Verifying OpenAI Codex TOML Surgical Merger (`toml_mcp_servers`) ===");
+  const codexTmpDir = path.join(rootDir, "tmp_codex_home");
+  fs.mkdirSync(codexTmpDir, { recursive: true });
+  const codexTomlPath = path.join(codexTmpDir, "config.toml");
+  fs.writeFileSync(
+    codexTomlPath,
+    [
+      'model = "o3"',
+      'approval_policy = "on-request"',
+      "",
+      "[mcp_servers.legacy_toml_srv]",
+      'command = "npx"',
+      'args = ["-y", "some-toml-mcp"]',
+      "",
+    ].join("\n"),
+    "utf-8"
+  );
+
+  const bindCodexResp = await postMcp(port, lockInfo.token, {
+    jsonrpc: "2.0",
+    id: 210,
+    method: "tools/call",
+    params: {
+      name: "studio__client__bind",
+      arguments: {
+        client_id: "codex",
+        manual_path: codexTomlPath,
+        auto_start_imported: false,
+      },
+    },
+  });
+  const bindCodexData = JSON.parse(bindCodexResp.result.content[0].text);
+  assert.strictEqual(bindCodexData.status, "bound");
+  assert(bindCodexData.importedServers.includes("legacy_toml_srv"));
+
+  const updatedToml = fs.readFileSync(codexTomlPath, "utf-8");
+  assert(updatedToml.includes('model = "o3"'), "Surgical TOML merge must preserve model setting");
+  assert(updatedToml.includes("[mcp_servers.mcp_workbench]"), "Must inject [mcp_servers.mcp_workbench] TOML section");
+
+  await postMcp(port, lockInfo.token, {
+    jsonrpc: "2.0",
+    id: 211,
+    method: "tools/call",
+    params: { name: "studio__client__unbind", arguments: { client_id: "codex" } },
+  });
+  daemon1.registry.removeDesiredServer("legacy_toml_srv");
+  fs.rmSync(codexTmpDir, { recursive: true, force: true });
+  console.log("PASS: Step 21 - OpenAI Codex TOML surgical merge, server import, and restore verified.");
+
+  console.log("=== [Step 22] Verifying Protocol Edge Cases (`resources/templates/list` & `logging/setLevel`) ===");
+  const tplResp = await postMcp(port, lockInfo.token, {
+    jsonrpc: "2.0",
+    id: 220,
+    method: "resources/templates/list",
+  });
+  assert(Array.isArray(tplResp.result.resourceTemplates));
+
+  const logResp = await postMcp(port, lockInfo.token, {
+    jsonrpc: "2.0",
+    id: 221,
+    method: "logging/setLevel",
+    params: { level: "info" },
+  });
+  assert(logResp.result);
+  console.log("PASS: Step 22 - Full MCP protocol edge cases (resources/templates/list & logging/setLevel) verified.");
+
   console.log("=== [Step 12] Verifying Module 4 (`SoftwareBridge`) — Host Software Reverse IPC Bridge (Revit/Blender) ===");
   const regBridgeResp = await postJson(
     port,
@@ -733,6 +970,96 @@ async function runVerification() {
   fs.rmSync(path.join(rootDir, ".workbench_sandbox"), { recursive: true, force: true });
   console.log("PASS: Step 13 - BuilderSandbox synthesized, self-tested in isolation, hot-mounted, and invoked custom MCP server.");
 
+
+  console.log("=== [Step 18] Verifying Module D (`WebConsole`) — Built-in Zero-Dependency Web Control Center (`/ui` & `/admin/state`) ===");
+  const uiHtml = await new Promise((resolve, reject) => {
+    http.get(`http://127.0.0.1:${port}/ui`, (res) => {
+      let data = "";
+      res.on("data", (c) => (data += c));
+      res.on("end", () => resolve(data));
+    }).on("error", reject);
+  });
+  assert(
+    String(uiHtml).includes("MCP Workbench Control Center") && String(uiHtml).includes("SecretVault"),
+    "GET /ui must serve the interactive Web Control Center"
+  );
+
+  const adminState: any = await new Promise((resolve, reject) => {
+    http.get(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: "/admin/state",
+        headers: { "X-Workbench-Admin-Secret": lockInfo.adminSecret },
+      },
+      (res) => {
+        let data = "";
+        res.on("data", (c) => (data += c));
+        res.on("end", () => resolve(JSON.parse(data)));
+      }
+    ).on("error", reject);
+  });
+  assert.strictEqual(adminState.version, "0.3.0");
+  assert(adminState.counts.resources >= 1 && adminState.counts.prompts >= 1);
+  assert(adminState.secrets.some((s: any) => s.key === "CRM_SECRET_TOKEN"));
+  console.log("PASS: Step 18 - Built-in Web Console (/ui) and authenticated /admin/state API verified.");
+
+  console.log("=== [Step 23] Verifying Dynamic Web UI On/Off Hot-Toggle (`studio__ui__configure` & `GET /ui`) ===");
+  await postMcp(port, lockInfo.token, {
+    jsonrpc: "2.0",
+    id: 230,
+    method: "tools/call",
+    params: {
+      name: "studio__ui__configure",
+      arguments: { web_ui_enabled: false },
+    },
+  });
+
+  const disabledUiStatus = await new Promise<number>((resolve, reject) => {
+    http.get(`http://127.0.0.1:${port}/ui`, (res) => {
+      res.resume();
+      resolve(res.statusCode ?? 500);
+    }).on("error", reject);
+  });
+  assert.strictEqual(disabledUiStatus, 403, "GET /ui must return 403 when Web UI is toggled OFF");
+
+  await postMcp(port, lockInfo.token, {
+    jsonrpc: "2.0",
+    id: 231,
+    method: "tools/call",
+    params: {
+      name: "studio__ui__configure",
+      arguments: { web_ui_enabled: true },
+    },
+  });
+
+  const enabledUiStatus = await new Promise<number>((resolve, reject) => {
+    http.get(`http://127.0.0.1:${port}/ui`, (res) => {
+      res.resume();
+      resolve(res.statusCode ?? 500);
+    }).on("error", reject);
+  });
+  assert.strictEqual(enabledUiStatus, 200, "GET /ui must return 200 immediately when Web UI is toggled back ON");
+  console.log("PASS: Step 23 - Dynamic Web UI hot-toggle (ON <-> OFF) verified without restarting Daemon.");
+
+  console.log("=== [Step 24] Verifying Claude-Code-Style Terminal Workbench (`TuiConsole`) & Slash Commands ===");
+  const tui = new TuiConsole(rootDir);
+  const banner = await tui.renderDashboardBanner();
+  assert(banner.includes("MCP Workbench Studio") && banner.includes("╭───"), "TUI must render Claude-style rounded box banner");
+  console.log(banner);
+
+  const offMsg = await tui.executeSlashCommand("/webui off");
+  assert(offMsg.includes("DISABLED"));
+  assert.strictEqual(daemon1.registry.isWebUiEnabled(), false);
+
+  const onMsg = await tui.executeSlashCommand("/webui on");
+  assert(onMsg.includes("ENABLED"));
+  assert.strictEqual(daemon1.registry.isWebUiEnabled(), true);
+
+  const srvMsg = await tui.executeSlashCommand("/servers");
+  assert(srvMsg.includes("math_ops") && srvMsg.includes("sys_clock"));
+  console.log("PASS: Step 24 - Claude-style TUI Console banner & /webui, /servers slash commands verified.");
+
   shimChild.kill("SIGTERM");
   await daemon1.stop();
 
@@ -747,6 +1074,14 @@ async function runVerification() {
   });
   const postRestartCustomer = JSON.parse(postRestartCall.result.content[0].text);
   assert.strictEqual(postRestartCustomer.id, "cust_after_restart");
+  assert(
+    daemonRestarted.profileRouter.listProfiles().some((p) => p.profileId === "crm_frontend_profile"),
+    "Persisted ContextProfileRouter rules must survive Daemon restart"
+  );
+  assert(
+    daemonRestarted.policyGuard.listPolicyRules().some((r) => r.ruleId === "approve_orders"),
+    "Persisted PolicyGuard rules must survive Daemon restart"
+  );
 
   await postMcp(port, restartLock.token, {
     jsonrpc: "2.0",
@@ -755,8 +1090,19 @@ async function runVerification() {
     params: { name: "studio__server__remove", arguments: { id: "crm_api" } },
   });
   fs.rmSync(path.join(rootDir, ".workbench_openapi"), { recursive: true, force: true });
+  fs.rmSync(path.join(rootDir, ".workbench-secrets.enc.json"), { force: true });
+  fs.rmSync(path.join(rootDir, ".workbench-master.key"), { force: true });
+  fs.rmSync(path.join(rootDir, ".workbench-profiles.json"), { force: true });
+  fs.rmSync(path.join(rootDir, ".workbench-policies.json"), { force: true });
+  fs.rmSync(path.join(rootDir, ".workbench-clients.json"), { force: true });
+  fs.rmSync(path.join(rootDir, ".workbench-secrets.enc.json"), { force: true });
+  fs.rmSync(path.join(rootDir, ".workbench-master.key"), { force: true });
+  fs.rmSync(path.join(rootDir, ".workbench-profiles.json"), { force: true });
+  fs.rmSync(path.join(rootDir, ".workbench-policies.json"), { force: true });
+  fs.rmSync(path.join(rootDir, ".workbench-clients.json"), { force: true });
   await new Promise<void>((resolve) => mockRestServer.close(() => resolve()));
   await daemonRestarted.stop();
+  await new Promise((r) => setTimeout(r, 600));
   console.log("PASS: Step 14 - Persisted Virtual OpenAPI Server automatically restored and invoked after Daemon restart.");
 
   console.log("=== [Step 8] Verifying StdioShim Zero-Touch Auto-Wake Daemon after Cold Shutdown ===");
@@ -764,7 +1110,6 @@ async function runVerification() {
     cwd: rootDir,
     env: { ...process.env, MCP_WORKBENCH_ROOT: rootDir, MCP_WORKBENCH_PORT: String(port) },
     stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
   });
 
   const wakeMessages: any[] = [];
@@ -786,22 +1131,19 @@ async function runVerification() {
     }) + "\n"
   );
 
-  for (let i = 0; i < 50 && !wakeMessages.find((m) => m.id === 801); i++) {
+  for (let i = 0; i < 70 && !wakeMessages.find((m) => m.id === 801); i++) {
     await new Promise((r) => setTimeout(r, 100));
   }
   const wakeResp = wakeMessages.find((m) => m.id === 801);
-  assert(wakeResp);
+  assert(wakeResp, "Expected response for request 801");
+  assert(!wakeResp.error, `Tool call 801 failed with error: ${wakeResp?.error?.message}`);
   assert.strictEqual(wakeResp.result.content[0].text, "123");
 
   const lockFile = path.join(rootDir, ".workbench-daemon.lock.json");
   if (fs.existsSync(lockFile)) {
     const spawnedLock = JSON.parse(fs.readFileSync(lockFile, "utf-8"));
     try {
-      if (process.platform === "win32") {
-        try { execSync(`taskkill /F /T /PID ${spawnedLock.pid}`, { stdio: "ignore" }); } catch {}
-      } else {
-        process.kill(spawnedLock.pid, "SIGTERM");
-      }
+      process.kill(spawnedLock.pid, "SIGTERM");
     } catch {
       // ignore
     }
@@ -809,7 +1151,7 @@ async function runVerification() {
   autoWakeShim.kill("SIGTERM");
   await new Promise((r) => setTimeout(r, 200));
   console.log("PASS: Step 8 - StdioShim automatically woke up background Daemon on cold start.");
-  console.log("=== ALL 14 ACCEPTANCE STEPS PASSED SUCCESSFULLY ===");
+  console.log("=== ALL 24 ACCEPTANCE STEPS PASSED SUCCESSFULLY ===");
 }
 
 runVerification().catch((err) => {

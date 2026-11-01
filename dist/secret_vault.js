@@ -1,146 +1,149 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { assertSafeIdentifier } from "./types.js";
-
 /**
- * Module 10: Secret Vault & Sensitive Credential Protector (`SecretVault`).
- * Stores sensitive API keys and tokens using AES-256-GCM authenticated encryption.
- * Automatically resolves `vault://key_name` tokens in memory without writing plaintext back to `workbench.json`.
+ * Production Module B (v0.1.0): Local AES-256-GCM Secret Vault & Placeholder Injector (`SecretVault`).
+ * Prevents plaintext credential leakage in `workbench.json` and `.workbench_openapi/*.json`:
+ * 1. Encrypts secrets at rest in `.workbench-secrets.enc.json` (mode `0600`) using AES-256-GCM
+ *    with a machine-local 32-byte key in `.workbench-master.key` (mode `0600`).
+ * 2. Resolves `$secret:KEY_NAME` and `${secret:KEY_NAME}` placeholders in memory right before
+ *    spawning child processes or sending OpenAPI HTTP requests.
+ * 3. Redacts any active secret values from audit logs and stderr diagnostics so secrets never leak to Agents.
  */
 export class SecretVault {
-  secrets = new Map();
-
-  constructor(rootDir = process.cwd()) {
-    const resolvedRoot = path.resolve(rootDir);
-    this.vaultFile = path.join(resolvedRoot, ".workbench_vault.json");
-    this.keyFile = path.join(resolvedRoot, ".workbench-vault.key");
-    this.masterKey = this.initMasterKey();
-    this.loadVault();
-  }
-
-  initMasterKey() {
-    try {
-      if (fs.existsSync(this.keyFile)) {
-        const hex = fs.readFileSync(this.keyFile, "utf-8").trim();
-        if (hex.length === 64) {
-          return Buffer.from(hex, "hex");
+    keyPath;
+    vaultPath;
+    masterKey;
+    cache = new Map();
+    constructor(rootDir) {
+        const resolvedRoot = path.resolve(rootDir);
+        this.keyPath = path.join(resolvedRoot, ".workbench-master.key");
+        this.vaultPath = path.join(resolvedRoot, ".workbench-secrets.enc.json");
+        this.masterKey = this.loadOrCreateMasterKey();
+        this.loadVaultFromDisk();
+    }
+    loadOrCreateMasterKey() {
+        if (fs.existsSync(this.keyPath)) {
+            const hex = fs.readFileSync(this.keyPath, "utf-8").trim();
+            if (hex.length === 64) {
+                return Buffer.from(hex, "hex");
+            }
         }
-      }
-    } catch {}
-
-    const freshKey = crypto.randomBytes(32);
-    try {
-      fs.writeFileSync(this.keyFile, freshKey.toString("hex"), {
-        encoding: "utf-8",
-        mode: 0o600,
-      });
-    } catch {}
-    return freshKey;
-  }
-
-  loadVault() {
-    if (!fs.existsSync(this.vaultFile)) return;
-    try {
-      const raw = fs.readFileSync(this.vaultFile, "utf-8");
-      const list = JSON.parse(raw);
-      for (const item of list) {
-        if (item.key) this.secrets.set(item.key, item);
-      }
-    } catch {
-      // ignore
+        const key = crypto.randomBytes(32);
+        fs.writeFileSync(this.keyPath, key.toString("hex"), {
+            encoding: "utf-8",
+            mode: 0o600,
+        });
+        return key;
     }
-  }
-
-  saveVault() {
-    const list = Array.from(this.secrets.values());
-    const tmp = `${this.vaultFile}.tmp.${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(list, null, 2), "utf-8");
-    fs.renameSync(tmp, this.vaultFile);
-  }
-
-  setSecret(key, plaintext, description) {
-    assertSafeIdentifier(key, "vaultKey");
-    const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv("aes-256-gcm", this.masterKey, iv);
-    let ciphertext = cipher.update(plaintext, "utf-8", "hex");
-    ciphertext += cipher.final("hex");
-    const tag = cipher.getAuthTag().toString("hex");
-
-    const now = new Date().toISOString();
-    const existing = this.secrets.get(key);
-    const item = {
-      key,
-      ciphertext,
-      iv: iv.toString("hex"),
-      tag,
-      description: description ?? existing?.description,
-      createdAt: existing ? existing.createdAt : now,
-      updatedAt: now,
-    };
-
-    this.secrets.set(key, item);
-    this.saveVault();
-  }
-
-  getSecret(key) {
-    assertSafeIdentifier(key, "vaultKey");
-    const item = this.secrets.get(key);
-    if (!item) return undefined;
-
-    try {
-      const decipher = crypto.createDecipheriv(
-        "aes-256-gcm",
-        this.masterKey,
-        Buffer.from(item.iv, "hex")
-      );
-      decipher.setAuthTag(Buffer.from(item.tag, "hex"));
-      let plaintext = decipher.update(item.ciphertext, "hex", "utf-8");
-      plaintext += decipher.final("utf-8");
-      return plaintext;
-    } catch (err) {
-      throw new Error(`VAULT_DECRYPT_FAILED: Failed to decrypt secret '${key}': ${err.message}`);
+    loadVaultFromDisk() {
+        this.cache.clear();
+        if (!fs.existsSync(this.vaultPath))
+            return;
+        try {
+            const raw = JSON.parse(fs.readFileSync(this.vaultPath, "utf-8"));
+            for (const [name, enc] of Object.entries(raw.secrets ?? {})) {
+                const decipher = crypto.createDecipheriv("aes-256-gcm", this.masterKey, Buffer.from(enc.iv, "hex"));
+                decipher.setAuthTag(Buffer.from(enc.authTag, "hex"));
+                const decrypted = Buffer.concat([
+                    decipher.update(Buffer.from(enc.ciphertext, "hex")),
+                    decipher.final(),
+                ]).toString("utf-8");
+                this.cache.set(name, decrypted);
+            }
+        }
+        catch {
+            // Ignore corrupt vault file
+        }
     }
-  }
-
-  deleteSecret(key) {
-    assertSafeIdentifier(key, "vaultKey");
-    if (!this.secrets.has(key)) return false;
-    this.secrets.delete(key);
-    this.saveVault();
-    return true;
-  }
-
-  listSecretKeys() {
-    return Array.from(this.secrets.keys());
-  }
-
-  listSecretsMetadata() {
-    return Array.from(this.secrets.values()).map((s) => ({
-      key: s.key,
-      description: s.description,
-      createdAt: s.createdAt,
-      updatedAt: s.updatedAt,
-    }));
-  }
-
-  resolveVaultString(value) {
-    if (typeof value !== "string" || !value.startsWith("vault://")) {
-      return value;
+    persistVaultToDisk() {
+        const secretsObj = {};
+        for (const [name, plain] of this.cache.entries()) {
+            const iv = crypto.randomBytes(12);
+            const cipher = crypto.createCipheriv("aes-256-gcm", this.masterKey, iv);
+            const encrypted = Buffer.concat([
+                cipher.update(plain, "utf-8"),
+                cipher.final(),
+            ]);
+            const authTag = cipher.getAuthTag();
+            secretsObj[name] = {
+                iv: iv.toString("hex"),
+                authTag: authTag.toString("hex"),
+                ciphertext: encrypted.toString("hex"),
+                updatedAt: new Date().toISOString(),
+            };
+        }
+        const payload = {
+            version: "0.1.0",
+            secrets: secretsObj,
+        };
+        const tmpPath = `${this.vaultPath}.tmp.${process.pid}`;
+        fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
+            encoding: "utf-8",
+            mode: 0o600,
+        });
+        fs.renameSync(tmpPath, this.vaultPath);
     }
-    const secretKey = value.slice("vault://".length).trim();
-    const resolved = this.getSecret(secretKey);
-    if (resolved === undefined) {
-      throw new Error(`VAULT_SECRET_NOT_FOUND: Secret key '${secretKey}' was not found in vault.`);
+    setSecret(name, value, _description) {
+        const cleanName = name.trim();
+        if (!/^[a-zA-Z0-9_]+$/.test(cleanName)) {
+            throw new Error(`Invalid secret name '${cleanName}'. Use alphanumeric and underscore characters only.`);
+        }
+        this.cache.set(cleanName, value);
+        this.persistVaultToDisk();
     }
-    return resolved;
-  }
-
-  resolveEnvSecrets(env) {
-    const resolved = {};
-    for (const [k, v] of Object.entries(env)) {
-      resolved[k] = this.resolveVaultString(v);
+    deleteSecret(name) {
+        const existed = this.cache.delete(name.trim());
+        if (existed) {
+            this.persistVaultToDisk();
+        }
+        return existed;
     }
-    return resolved;
-  }
+    listSecretKeys() {
+        return Array.from(this.cache.keys()).map((key) => ({
+            key,
+            placeholder: `$secret:${key}`,
+            configured: true,
+        }));
+    }
+    listSecretsMetadata() {
+        return this.listSecretKeys();
+    }
+    resolveString(input) {
+        return input.replace(/\$\{?secret:([a-zA-Z0-9_]+)\}?/g, (_match, secretName) => {
+            if (!this.cache.has(secretName)) {
+                throw new Error(`SECRET_NOT_FOUND: Placeholder '$secret:${secretName}' is not set in SecretVault.`);
+            }
+            return this.cache.get(secretName);
+        });
+    }
+    resolveVaultString(input) {
+        return this.resolveString(input);
+    }
+    resolveEnvRecord(env = {}) {
+        const resolved = {};
+        for (const [k, v] of Object.entries(env)) {
+            resolved[k] = typeof v === "string" ? this.resolveString(v) : v;
+        }
+        return resolved;
+    }
+    resolveEnvSecrets(env = {}) {
+        return this.resolveEnvRecord(env);
+    }
+    resolveStringArray(arr = []) {
+        return arr.map((item) => this.resolveString(item));
+    }
+    /**
+     * Redacts any known secret values from strings (e.g. audit logs or error messages)
+     * so plaintext secrets are never exposed in logs or returned to Agents.
+     */
+    redactSecrets(text) {
+        let out = text;
+        for (const [name, val] of this.cache.entries()) {
+            if (val && val.length >= 4 && out.includes(val)) {
+                out = out.split(val).join(`[REDACTED:$secret:${name}]`);
+            }
+        }
+        return out;
+    }
 }

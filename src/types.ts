@@ -37,6 +37,7 @@ export interface ProfileConfig {
 
 export interface WorkbenchDesiredConfig {
   version: string;
+  webUiEnabled?: boolean;
   activeProfile: string;
   profiles: Record<string, ProfileConfig>;
   servers: Record<string, DesiredServerConfig>;
@@ -74,6 +75,30 @@ export interface ToolRecord {
   inputSchema: JsonSchema;
   enabled: boolean;
   exposeTopLevel: boolean;
+}
+
+/** 3b. Aggregated MCP Resource & Prompt Records (Module C) */
+export interface ResourceRecord {
+  serverId: string;
+  originalUri: string;
+  /** Namespaced URI exposed to clients: mcp-workbench://<serverId>/<originalUri> */
+  exposedUri: string;
+  name: string;
+  description?: string;
+  mimeType?: string;
+}
+
+export interface PromptRecord {
+  serverId: string;
+  originalName: string;
+  /** Namespaced Prompt name matching ^[a-zA-Z0-9_-]{1,64}$: <serverId>__<originalName> */
+  exposedName: string;
+  description?: string;
+  arguments?: Array<{
+    name: string;
+    description?: string;
+    required?: boolean;
+  }>;
 }
 
 /** 4. Daemon Single-Instance Lock & Runtime Metadata */

@@ -6,6 +6,13 @@
 .workbench_openapi/
 .workbench_vault.json
 .workbench-vault.key
+.workbench-master.key
+.workbench-secrets.enc.json
+.workbench-clients.json
+.workbench-profiles.json
+.workbench-policies.json
+*.tmp.*
+.tmp.*
 
 # Temporary client backup files from binder testing
 *.bak

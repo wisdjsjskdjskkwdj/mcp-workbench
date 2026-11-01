@@ -8,6 +8,7 @@ import type {
 } from "./types.js";
 import type { WorkbenchRegistry } from "./registry.js";
 import type { SecretVault } from "./secret_vault.js";
+import type { CommandResolver } from "./command_resolver.js";
 
 interface ManagedProcessEntry {
   config: DesiredServerConfig;
@@ -32,13 +33,21 @@ interface ManagedProcessEntry {
 export class ProcessPool extends EventEmitter {
   private readonly registry: WorkbenchRegistry;
   private readonly baseCwd: string;
-  private readonly processes = new Map<string, ManagedProcessEntry>();
+  private readonly commandResolver?: CommandResolver;
   public secretVault?: SecretVault;
+  private readonly processes = new Map<string, ManagedProcessEntry>();
 
-  constructor(registry: WorkbenchRegistry, baseCwd: string) {
+  constructor(
+    registry: WorkbenchRegistry,
+    baseCwd: string,
+    commandResolver?: CommandResolver,
+    secretVault?: SecretVault
+  ) {
     super();
     this.registry = registry;
     this.baseCwd = baseCwd;
+    this.commandResolver = commandResolver;
+    this.secretVault = secretVault;
   }
 
   public async startServerProcess(config: DesiredServerConfig): Promise<void> {
@@ -51,13 +60,32 @@ export class ProcessPool extends EventEmitter {
       lastError: null,
     });
 
-    const resolvedEnv = this.secretVault
-      ? this.secretVault.resolveEnvSecrets(config.env ?? {})
-      : (config.env ?? {});
+    // 1. Resolve `$secret:KEY` placeholders in memory without modifying `workbench.json` on disk
+    const resolvedArgs = this.secretVault
+      ? this.secretVault.resolveStringArray(config.args)
+      : [...config.args];
+    const resolvedEnvOverrides = this.secretVault
+      ? this.secretVault.resolveEnvRecord(config.env ?? {})
+      : { ...(config.env ?? {}) };
 
-    const child = spawn(config.command, config.args, {
+    // 2. Resolve cross-platform executable path & augmented PATH environment
+    const spawnTarget = this.commandResolver
+      ? this.commandResolver.resolveSpawnTarget(
+          config.command,
+          resolvedArgs,
+          resolvedEnvOverrides
+        )
+      : {
+          command: config.command,
+          args: resolvedArgs,
+          env: { ...process.env, ...resolvedEnvOverrides } as Record<string, string>,
+          shell: false,
+        };
+
+    const child = spawn(spawnTarget.command, spawnTarget.args, {
       cwd: config.cwd ?? this.baseCwd,
-      env: { ...process.env, ...resolvedEnv },
+      env: spawnTarget.env,
+      shell: spawnTarget.shell,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -103,7 +131,7 @@ export class ProcessPool extends EventEmitter {
           } else {
             pending.resolve(msg.result);
           }
-        } else if (msg.method === "notifications/tools/list_changed") {
+        } else if ((msg as any).method === "notifications/tools/list_changed") {
           this.emit("downstreamToolsChanged", config.id);
         }
       } catch {
@@ -113,8 +141,11 @@ export class ProcessPool extends EventEmitter {
 
     const rlErr = readline.createInterface({ input: child.stderr });
     rlErr.on("line", (line) => {
+      const safeLine = this.secretVault
+        ? this.secretVault.redactSecrets(line)
+        : line;
       const state = this.registry.getRuntimeState(config.id);
-      const recent = [...(state?.recentStderr ?? []), line].slice(-25);
+      const recent = [...(state?.recentStderr ?? []), safeLine].slice(-25);
       this.registry.updateRuntimeState(config.id, { recentStderr: recent });
     });
 
@@ -135,12 +166,18 @@ export class ProcessPool extends EventEmitter {
         });
       } else {
         const prev = this.registry.getRuntimeState(config.id);
+        const newRestartCount = (prev?.restartCount ?? 0) + 1;
         this.registry.updateRuntimeState(config.id, {
           phase: "failed",
           pid: null,
           lastExitCode: code,
           lastError: `Unexpected process exit (code=${code})`,
-          restartCount: (prev?.restartCount ?? 0) + 1,
+          restartCount: newRestartCount,
+        });
+        this.emit("unexpectedExit", {
+          serverId: config.id,
+          exitCode: code,
+          restartCount: newRestartCount,
         });
       }
     });

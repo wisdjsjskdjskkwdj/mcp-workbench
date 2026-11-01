@@ -98,6 +98,10 @@ export class ToolResultCache {
     }
   }
 
+  public clearServer(serverId: string): void {
+    this.clear(serverId);
+  }
+
   public size(): number {
     return this.cache.size;
   }

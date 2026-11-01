@@ -1,40 +1,39 @@
 function escapeHtml(str) {
-  if (str === null || str === undefined) return "";
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
+    if (str === null || str === undefined)
+        return "";
+    return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
 }
-
 /**
  * Module 9: Embedded Web Dashboard & Human-in-the-Loop Console (`WebDashboard`).
  * Zero-dependency, lightweight modern GUI served directly from Daemon `/ui`.
  */
 export class WebDashboard {
-  static renderHtml(ctx) {
-    const servers = ctx.registry.getAllRuntimeStates();
-    const desired = ctx.registry.getDesiredServers();
-    const allTools = ctx.registry.getAllTools();
-    const pendingApprovals = ctx.policyGuard ? ctx.policyGuard.listPendingApprovals() : [];
-    const overview = ctx.metrics ? ctx.metrics.getSystemOverview() : {};
-    const healthSummary = ctx.watchdog ? ctx.watchdog.getHealthSummary() : [];
-
-    const serverCards = desired
-      .map((d) => {
-        const actual = servers.find((s) => s.serverId === d.id);
-        const health = healthSummary.find((h) => h.serverId === d.id);
-        const serverTools = allTools.filter((t) => t.serverId === d.id);
-        const phase = actual?.phase ?? "stopped";
-        const isRunning = phase === "running";
-        const circuitState = health?.state ?? "CLOSED";
-
-        let badgeClass = "badge-stopped";
-        if (circuitState === "OPEN") badgeClass = "badge-tripped";
-        else if (isRunning) badgeClass = "badge-running";
-
-        return `
+    static renderHtml(ctx) {
+        const servers = ctx.registry.getAllRuntimeStates();
+        const desired = ctx.registry.getDesiredServers();
+        const allTools = ctx.registry.getAllTools();
+        const pendingApprovals = ctx.policyGuard ? ctx.policyGuard.listPendingApprovals() : [];
+        const overview = ctx.metrics ? ctx.metrics.getSystemOverview() : {};
+        const healthSummary = ctx.watchdog ? ctx.watchdog.getHealthSummary() : [];
+        const serverCards = desired
+            .map((d) => {
+            const actual = servers.find((s) => s.serverId === d.id);
+            const health = healthSummary.find((h) => h.serverId === d.id);
+            const serverTools = allTools.filter((t) => t.serverId === d.id);
+            const phase = actual?.phase ?? "stopped";
+            const isRunning = phase === "running";
+            const circuitState = health?.state ?? "CLOSED";
+            let badgeClass = "badge-stopped";
+            if (circuitState === "OPEN")
+                badgeClass = "badge-tripped";
+            else if (isRunning)
+                badgeClass = "badge-running";
+            return `
           <div class="card">
             <div class="card-header">
               <span class="server-title">${escapeHtml(d.id)}</span>
@@ -48,15 +47,12 @@ export class WebDashboard {
             </div>
           </div>
         `;
-      })
-      .join("\n");
-
-    const approvalItems =
-      pendingApprovals.length === 0
-        ? `<div class="empty-state">✅ No pending human approvals required at this time.</div>`
-        : pendingApprovals
-            .map(
-              (p) => `
+        })
+            .join("\n");
+        const approvalItems = pendingApprovals.length === 0
+            ? `<div class="empty-state">✅ No pending human approvals required at this time.</div>`
+            : pendingApprovals
+                .map((p) => `
           <div class="approval-card">
             <div class="approval-header">
               <span class="danger-pill">DESTRUCTIVE</span>
@@ -71,11 +67,9 @@ export class WebDashboard {
               <button class="btn btn-reject" onclick="handleApproval('${escapeHtml(p.approvalToken)}', 'reject')">Reject</button>
             </div>
           </div>
-        `
-            )
-            .join("\n");
-
-    return `<!DOCTYPE html>
+        `)
+                .join("\n");
+        return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -199,5 +193,5 @@ export class WebDashboard {
   </script>
 </body>
 </html>`;
-  }
+    }
 }

@@ -84,6 +84,7 @@ export class ClientAutoBinder {
   private readonly aggregator?: McpAggregator;
   private readonly rootDir: string;
   private readonly shimScriptPath: string;
+  private readonly bindingsStoragePath: string;
   private readonly adapters = new Map<string, ClientAdapterRecipe>();
   private readonly bindings = new Map<string, DiscoveredClientStatus>();
   private readonly activeSessionsByPpid = new Map<number, ConnectedSessionAttribution>();
@@ -93,7 +94,127 @@ export class ClientAutoBinder {
     this.rootDir = path.resolve(rootDir);
     this.aggregator = aggregator;
     this.shimScriptPath = path.join(this.rootDir, "dist", "stdio_shim.js");
+    this.bindingsStoragePath = path.join(this.rootDir, ".workbench-clients.json");
     this.registerBuiltinAdapters();
+    this.loadPersistedBindings();
+  }
+
+  private loadPersistedBindings(): void {
+    if (!fs.existsSync(this.bindingsStoragePath)) return;
+    try {
+      const saved = JSON.parse(
+        fs.readFileSync(this.bindingsStoragePath, "utf-8")
+      ) as DiscoveredClientStatus[];
+      for (const item of saved) {
+        if (item && item.clientId) {
+          this.bindings.set(item.clientId, item);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private savePersistedBindings(): void {
+    const tmp = `${this.bindingsStoragePath}.tmp.${process.pid}`;
+    fs.writeFileSync(
+      tmp,
+      JSON.stringify(Array.from(this.bindings.values()), null, 2),
+      "utf-8"
+    );
+    fs.renameSync(tmp, this.bindingsStoragePath);
+  }
+
+  /**
+   * Surgical TOML Merger for `toml_mcp_servers` clients (such as OpenAI Codex `~/.codex/config.toml`).
+   * Preserves all non-MCP TOML sections (e.g. `model = "o3"`, `[features]`), extracts existing
+   * `[mcp_servers.<id>]` blocks into `WorkbenchRegistry`, and injects `[mcp_servers.mcp_workbench]`.
+   */
+  private mergeTomlConfig(
+    rawToml: string,
+    mode: string,
+    shouldAutoStart: boolean
+  ): Record<string, any> {
+    const importedServers: string[] = [];
+    const lines = rawToml.split(/\r?\n/);
+    const keptLines: string[] = [];
+    let currentSection = "";
+    let currentMcpServerName: string | null = null;
+    const extractedServers = new Map<string, Record<string, any>>();
+
+    for (const line of lines) {
+      const secMatch = line.trim().match(/^\[([^\]]+)\]$/);
+      if (secMatch) {
+        currentSection = secMatch[1].trim();
+        const mcpMatch = currentSection.match(/^mcp_servers\.([a-zA-Z0-9_-]+)$/);
+        if (mcpMatch) {
+          currentMcpServerName = mcpMatch[1];
+          if (currentMcpServerName !== "mcp_workbench") {
+            extractedServers.set(currentMcpServerName, {});
+          }
+          if (mode === "side_by_side" && currentMcpServerName !== "mcp_workbench") {
+            keptLines.push(line);
+          }
+          continue;
+        } else {
+          currentMcpServerName = null;
+        }
+      }
+
+      if (currentMcpServerName) {
+        if (currentMcpServerName !== "mcp_workbench") {
+          const entry = extractedServers.get(currentMcpServerName)!;
+          const cmdMatch = line.match(/^\s*command\s*=\s*"([^"]+)"/);
+          if (cmdMatch) entry.command = cmdMatch[1];
+          const argsMatch = line.match(/^\s*args\s*=\s*\[(.*)\]/);
+          if (argsMatch) {
+            entry.args = argsMatch[1]
+              .split(",")
+              .map((s) => s.trim().replace(/^["']|["']$/g, ""))
+              .filter(Boolean);
+          }
+          if (mode === "side_by_side") {
+            keptLines.push(line);
+          }
+        }
+        continue;
+      }
+
+      keptLines.push(line);
+    }
+
+    for (const [srvName, srvDef] of extractedServers.entries()) {
+      if (!srvDef.command) continue;
+      if (!this.registry.getDesiredServer(srvName)) {
+        this.registry.upsertDesiredServer({
+          id: srvName,
+          serverType: "stdio_process",
+          command: srvDef.command,
+          args: srvDef.args ?? [],
+          env: {},
+          enabled: shouldAutoStart,
+          autoRestart: true,
+        });
+      }
+      importedServers.push(srvName);
+    }
+
+    const escapedShim = this.shimScriptPath.replace(/\\/g, "/");
+    const escapedRoot = this.rootDir.replace(/\\/g, "/");
+    const workbenchTomlBlock = [
+      "",
+      "[mcp_servers.mcp_workbench]",
+      `command = "node"`,
+      `args = ["${escapedShim}"]`,
+      `env = { MCP_WORKBENCH_ROOT = "${escapedRoot}" }`,
+      "",
+    ].join("\n");
+
+    const cleanedBase = keptLines.join("\n").trimEnd();
+    return {
+      updatedToml: (cleanedBase ? cleanedBase + "\n" : "") + workbenchTomlBlock,
+      importedServers,
+    };
   }
 
   private registerBuiltinAdapters(): void {
@@ -102,6 +223,16 @@ export class ClientAutoBinder {
     const localAppData = process.env.LOCALAPPDATA ?? path.join(home, "AppData", "Local");
 
     const builtins: ClientAdapterRecipe[] = [
+      {
+        clientId: "codex",
+        displayName: "OpenAI Codex CLI",
+        processKeywords: ["codex", "codex.exe"],
+        defaultConfigCandidates: [path.join(home, ".codex", "config.toml")],
+        defaultInstallDirs: [path.join(localAppData, "Programs", "codex")],
+        configFormat: "toml_mcp_servers",
+        reloadBehavior: "hot_watch",
+        portableConfigRelPath: "config.toml",
+      },
       {
         clientId: "claude-code",
         displayName: "Claude Code CLI",
@@ -774,38 +905,78 @@ export class ClientAutoBinder {
     fs.mkdirSync(path.dirname(targetConfigPath), { recursive: true });
     const backupPath = `${targetConfigPath}.workbench.bak`;
 
-    let rootObj: Record<string, unknown> = {};
-    if (fs.existsSync(targetConfigPath)) {
-      const rawContent = fs.readFileSync(targetConfigPath, "utf-8");
-      if (!fs.existsSync(backupPath)) {
-        fs.writeFileSync(backupPath, rawContent, "utf-8");
-      }
-      try {
-        rootObj = parseLooseJson(rawContent) as Record<string, unknown>;
-      } catch {
-        rootObj = {};
-      }
-    }
+    const shouldAutoStart = options.autoStartImported !== false;
+    const modeStr = String(options.mode ?? "exclusive");
+    let importedServers: string[] = [];
 
-    const existingMcpServers = (rootObj.mcpServers ?? {}) as Record<string, any>;
-    const importedServers: string[] = [];
+    if (adapter.configFormat === "toml_mcp_servers") {
+      let rawToml = "";
+      if (fs.existsSync(targetConfigPath)) {
+        rawToml = fs.readFileSync(targetConfigPath, "utf-8");
+        if (!fs.existsSync(backupPath)) {
+          fs.writeFileSync(backupPath, rawToml, "utf-8");
+        }
+      }
+      const merged = this.mergeTomlConfig(rawToml, modeStr, shouldAutoStart);
+      importedServers = merged.importedServers;
+      const tmpFile = `${targetConfigPath}.tmp.${process.pid}`;
+      fs.writeFileSync(tmpFile, merged.updatedToml, "utf-8");
+      fs.renameSync(tmpFile, targetConfigPath);
+    } else {
+      let rootObj: Record<string, unknown> = {};
+      if (fs.existsSync(targetConfigPath)) {
+        const rawContent = fs.readFileSync(targetConfigPath, "utf-8");
+        if (!fs.existsSync(backupPath)) {
+          fs.writeFileSync(backupPath, rawContent, "utf-8");
+        }
+        try {
+          rootObj = parseLooseJson(rawContent) as Record<string, unknown>;
+        } catch {
+          rootObj = {};
+        }
+      }
 
-    for (const [srvName, srvDef] of Object.entries(existingMcpServers)) {
-      if (srvName === "mcp-workbench" || !srvDef || !srvDef.command) continue;
-      if (!this.registry.getDesiredServer(srvName)) {
-        // Conflict 2 Fix: Enable runnable imported servers immediately and reconcile so zero tools go dark!
-        const shouldAutoStart = options.autoStartImported !== false;
-        const importedConfig: DesiredServerConfig = {
-          id: srvName,
-          command: String(srvDef.command),
-          args: Array.isArray(srvDef.args) ? srvDef.args.map(String) : [],
-          env: srvDef.env ?? {},
-          enabled: shouldAutoStart,
-          autoRestart: true,
+      const existingMcpServers = (rootObj.mcpServers ?? {}) as Record<string, any>;
+
+      for (const [srvName, srvDef] of Object.entries(existingMcpServers)) {
+        if (srvName === "mcp-workbench" || !srvDef || !srvDef.command) continue;
+        if (!this.registry.getDesiredServer(srvName)) {
+          // Conflict 2 Fix: Enable runnable imported servers immediately and reconcile so zero tools go dark!
+          const importedConfig: DesiredServerConfig = {
+            id: srvName,
+            command: String(srvDef.command),
+            args: Array.isArray(srvDef.args) ? srvDef.args.map(String) : [],
+            env: srvDef.env ?? {},
+            enabled: shouldAutoStart,
+            autoRestart: true,
+          };
+          this.registry.upsertDesiredServer(importedConfig);
+        }
+        importedServers.push(srvName);
+      }
+
+      const workbenchEntry = {
+        command: "node",
+        args: [this.shimScriptPath],
+        env: {
+          MCP_WORKBENCH_ROOT: this.rootDir,
+        },
+      };
+
+      if (options.mode === "side_by_side") {
+        rootObj.mcpServers = {
+          ...existingMcpServers,
+          "mcp-workbench": workbenchEntry,
         };
-        this.registry.upsertDesiredServer(importedConfig);
+      } else {
+        rootObj.mcpServers = {
+          "mcp-workbench": workbenchEntry,
+        };
       }
-      importedServers.push(srvName);
+
+      const tmpFile = `${targetConfigPath}.tmp.${process.pid}`;
+      fs.writeFileSync(tmpFile, JSON.stringify(rootObj, null, 2), "utf-8");
+      fs.renameSync(tmpFile, targetConfigPath);
     }
 
     if (this.aggregator && options.autoStartImported !== false) {
@@ -815,29 +986,6 @@ export class ClientAutoBinder {
         // Non-fatal if an imported legacy server binary is missing; runtime state records the failure
       }
     }
-
-    const workbenchEntry = {
-      command: "node",
-      args: [this.shimScriptPath],
-      env: {
-        MCP_WORKBENCH_ROOT: this.rootDir,
-      },
-    };
-
-    if (options.mode === "side_by_side") {
-      rootObj.mcpServers = {
-        ...existingMcpServers,
-        "mcp-workbench": workbenchEntry,
-      };
-    } else {
-      rootObj.mcpServers = {
-        "mcp-workbench": workbenchEntry,
-      };
-    }
-
-    const tmpFile = `${targetConfigPath}.tmp.${process.pid}`;
-    fs.writeFileSync(tmpFile, JSON.stringify(rootObj, null, 2), "utf-8");
-    fs.renameSync(tmpFile, targetConfigPath);
 
     const updatedStatus: DiscoveredClientStatus = {
       clientId: adapter.clientId,
@@ -856,6 +1004,7 @@ export class ClientAutoBinder {
           : null,
     };
     this.bindings.set(clientId, updatedStatus);
+    this.savePersistedBindings();
     return updatedStatus;
   }
 
@@ -871,6 +1020,7 @@ export class ClientAutoBinder {
       fs.unlinkSync(bound.backupPath);
     }
     bound.status = "detected_unbound";
+    this.savePersistedBindings();
     return true;
   }
 }

@@ -65,15 +65,31 @@ export class GatewayCore extends EventEmitter {
             result: {
               protocolVersion: "2025-06-18",
               capabilities: {
-                tools: {
-                  listChanged: true,
-                },
+                tools: { listChanged: true },
+                resources: { listChanged: true },
+                prompts: { listChanged: true },
               },
               serverInfo: {
                 name: "mcp-workbench-gateway",
-                version: "0.0.4",
+                version: "0.1.0",
               },
             },
+          };
+        }
+
+        case "resources/templates/list": {
+          return {
+            jsonrpc: "2.0",
+            id: req.id,
+            result: { resourceTemplates: [] },
+          };
+        }
+
+        case "logging/setLevel": {
+          return {
+            jsonrpc: "2.0",
+            id: req.id,
+            result: {},
           };
         }
 
@@ -82,6 +98,90 @@ export class GatewayCore extends EventEmitter {
             jsonrpc: "2.0",
             id: req.id,
             result: {},
+          };
+        }
+
+        case "resources/list": {
+          const allRes = this.registry.getAllResources();
+          const filtered = this.profileRouter
+            ? allRes.filter(
+                (r) =>
+                  this.profileRouter!.isServerAllowedForContext(
+                    r.serverId,
+                    context.callerCwd ?? undefined,
+                    context.callerClientName ?? undefined
+                  ).allowed
+              )
+            : allRes;
+          return {
+            jsonrpc: "2.0",
+            id: req.id,
+            result: {
+              resources: filtered.map((r) => ({
+                uri: r.exposedUri,
+                name: r.name,
+                description: r.description,
+                mimeType: r.mimeType,
+              })),
+            },
+          };
+        }
+
+        case "resources/read": {
+          const uri = String((req.params as any)?.uri ?? "");
+          const readResult = await this.aggregator.readDownstreamResource(
+            uri,
+            context.callerCwd ?? null,
+            context.callerClientName ?? null
+          );
+          return {
+            jsonrpc: "2.0",
+            id: req.id,
+            result: readResult,
+          };
+        }
+
+        case "prompts/list": {
+          const allPrompts = this.registry.getAllPrompts();
+          const filtered = this.profileRouter
+            ? allPrompts.filter(
+                (p) =>
+                  this.profileRouter!.isServerAllowedForContext(
+                    p.serverId,
+                    context.callerCwd ?? undefined,
+                    context.callerClientName ?? undefined
+                  ).allowed
+              )
+            : allPrompts;
+          return {
+            jsonrpc: "2.0",
+            id: req.id,
+            result: {
+              prompts: filtered.map((p) => ({
+                name: p.exposedName,
+                description: p.description,
+                arguments: p.arguments,
+              })),
+            },
+          };
+        }
+
+        case "prompts/get": {
+          const name = String((req.params as any)?.name ?? "");
+          const promptArgs = ((req.params as any)?.arguments ?? {}) as Record<
+            string,
+            unknown
+          >;
+          const promptResult = await this.aggregator.getDownstreamPrompt(
+            name,
+            promptArgs,
+            context.callerCwd ?? null,
+            context.callerClientName ?? null
+          );
+          return {
+            jsonrpc: "2.0",
+            id: req.id,
+            result: promptResult,
           };
         }
 
@@ -132,7 +232,19 @@ export class GatewayCore extends EventEmitter {
             };
           }
 
-          const record = this.registry.resolveToolByExposedName(toolName);
+          let record = this.registry.resolveToolByExposedName(toolName);
+          if (!record) {
+            // Defensive cold-start grace period: wait up to 3s if any downstream server is still handshaking
+            for (let i = 0; i < 30; i++) {
+              const anyHandshaking = this.registry
+                .getAllRuntimeStates()
+                .some((s) => s.phase === "handshaking");
+              if (!anyHandshaking) break;
+              await new Promise((r) => setTimeout(r, 100));
+              record = this.registry.resolveToolByExposedName(toolName);
+              if (record) break;
+            }
+          }
           if (!record) {
             return {
               jsonrpc: "2.0",

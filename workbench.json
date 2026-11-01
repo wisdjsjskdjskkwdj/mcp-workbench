@@ -1,5 +1,5 @@
 {
-  "version": "0.0.1",
+  "version": "0.3.0",
   "activeProfile": "default",
   "profiles": {
     "default": {
@@ -86,5 +86,6 @@
       "enabled": false,
       "autoRestart": true
     }
-  }
+  },
+  "webUiEnabled": true
 }
