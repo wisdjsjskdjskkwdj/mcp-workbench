@@ -7,9 +7,10 @@ export async function handleScan(client) {
     const data = JSON.parse(resp.content[0].text);
     console.log(C.green + `\n📋 扫描结果 (共探测到 ${data.clients.length} 个客户端):\n` + C.reset);
     for (const c of data.clients) {
+      const isBound = c.status === "bound";
       let statusBadge = "";
       let actionTip = "";
-      if (c.status === "bound") {
+      if (isBound) {
         statusBadge = `${C.green}[已接管 / Bound]${C.reset}`;
         actionTip = `${C.gray}👉 输入 ${C.yellow}unbind ${c.clientId}${C.gray} 可随时一键还原${C.reset}`;
       } else if (c.status === "detected_unbound") {
