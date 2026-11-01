@@ -11,10 +11,10 @@ import type { ContextProfileRouter } from "./profile_router.js";
  * Design Guidelines:
  * - Minimalist Black & White palette (--bg: #000000, --card: #111111, --border: #222222, text: #ffffff / #888888)
  * - Strict Status Indicator Lights: Green (#22c55e) for Normal/Active/Running, Red (#ef4444) for Stopped/Blocked/Alert
- * - Zero developer jargon for external devices: Clean, friendly "身份验证 / 请输入访问密码"
- * - Clear, customizable access password ("外机访问密码") displayed on host with one-click edit and persistent memory
- * - Host password-free Same-Origin direct access
- * - Mobile responsive layout with table horizontal scroll
+ * - 100% Password-Free on LAN: Remote access is controlled solely by the host toggle switch.
+ *   When ON: All LAN devices connect directly with zero passwords or authentication modals.
+ *   When OFF: External devices are strictly 403 Forbidden.
+ * - Mobile responsive layout with table horizontal scroll.
  */
 export declare class WebConsole {
     private readonly registry;

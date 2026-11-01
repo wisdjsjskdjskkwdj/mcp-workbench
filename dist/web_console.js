@@ -6,10 +6,10 @@ import os from "node:os";
  * Design Guidelines:
  * - Minimalist Black & White palette (--bg: #000000, --card: #111111, --border: #222222, text: #ffffff / #888888)
  * - Strict Status Indicator Lights: Green (#22c55e) for Normal/Active/Running, Red (#ef4444) for Stopped/Blocked/Alert
- * - Zero developer jargon for external devices: Clean, friendly "身份验证 / 请输入访问密码"
- * - Clear, customizable access password ("外机访问密码") displayed on host with one-click edit and persistent memory
- * - Host password-free Same-Origin direct access
- * - Mobile responsive layout with table horizontal scroll
+ * - 100% Password-Free on LAN: Remote access is controlled solely by the host toggle switch.
+ *   When ON: All LAN devices connect directly with zero passwords or authentication modals.
+ *   When OFF: External devices are strictly 403 Forbidden.
+ * - Mobile responsive layout with table horizontal scroll.
  */
 export class WebConsole {
     registry;
@@ -45,7 +45,6 @@ export class WebConsole {
             timestamp: new Date().toISOString(),
             remoteAccess: {
                 enabled: this.registry.isRemoteAccessEnabled(),
-                secret: this.registry.getRemoteAccessSecret(),
                 lanIps: this.getLanIps(),
             },
             servers: this.registry.getAllRuntimeStates(),
@@ -114,7 +113,7 @@ export class WebConsole {
   <div class="box">
     <div class="dot"></div>
     <h1>访问受限</h1>
-    <p>主机当前已关闭外部设备远程访问。<br />如需连接，请在电脑端控制面板中开启「局域网外部设备访问」开关。</p>
+    <p>主机当前已关闭局域网外部设备远程访问。<br />如需连接，请在电脑端控制面板中开启「局域网外部设备访问」开关。</p>
     <div class="code">403 FORBIDDEN · MCP WORKBENCH</div>
   </div>
 </body>
@@ -367,48 +366,12 @@ export class WebConsole {
       transform: translateX(-50%) translateY(0);
       pointer-events: auto;
     }
-
-    /* Clean Identity Verification Box (for external devices) */
-    #authContainer {
-      display: none;
-      min-height: 80vh;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-    }
-    .auth-box {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 32px 28px;
-      max-width: 380px;
-      width: 100%;
-      text-align: center;
-      box-shadow: 0 16px 36px rgba(0,0,0,0.6);
-    }
   </style>
 </head>
 <body>
   <div id="toast"><span id="toastDot" class="dot dot-ok"></span><span id="toastMsg"></span></div>
 
-  <!-- External Device Identity Verification View (Pure Minimalist, No Jargon) -->
-  <div id="authContainer">
-    <div class="auth-box">
-      <div style="margin-bottom: 14px;">
-        <span id="authDot" class="dot dot-danger"></span>
-        <span id="authStatusText" style="font-size: 13px; color: var(--muted);">需要验证身份</span>
-      </div>
-      <h2 style="font-size: 18px; font-weight: 600; margin-bottom: 6px;">身份验证</h2>
-      <p style="font-size: 13px; color: var(--muted); margin-bottom: 22px;">请输入访问密码以继续</p>
-      <form onsubmit="event.preventDefault(); verifyIdentity();" style="display: flex; flex-direction: column; gap: 12px;">
-        <input id="pwdInput" type="password" placeholder="请输入密码" autocomplete="current-password" style="width: 100%; padding: 10px 12px; font-size: 14px; text-align: center;" autofocus />
-        <div id="authError" style="color: var(--danger); font-size: 12px; display: none;">密码错误，请重新输入</div>
-        <button type="submit" style="width: 100%; padding: 10px; font-size: 13px; margin-top: 4px;">确认</button>
-      </form>
-    </div>
-  </div>
-
-  <!-- Main Workbench Dashboard View -->
+  <!-- Main Workbench Dashboard View (Always Direct & Password-Free on LAN) -->
   <div id="dashboardContainer">
     <header>
       <div class="title-group">
@@ -425,19 +388,19 @@ export class WebConsole {
     </header>
 
     <div class="grid">
-      <!-- Remote Access Control Card (Enhanced with clear password & switch) -->
+      <!-- Remote Access Control Card (Zero Password, Controlled by Host Switch) -->
       <div class="card" style="grid-column: 1 / -1;">
         <h2>
           <span>局域网外部设备访问</span>
           <span id="remoteAccessBadge"></span>
         </h2>
         <div style="font-size: 13px; color: var(--muted); margin-bottom: 14px;">
-          控制是否允许同一 Wi-Fi 或局域网下的手机、平板或其他设备连接此控制台。设置自动持久化记忆。
+          控制是否允许同一 Wi-Fi 或局域网下的手机、平板或其他电脑免密直接连接。设置自动持久化记忆。
         </div>
 
         <div style="display: flex; align-items: center; justify-content: space-between; background: #080808; padding: 14px 16px; border-radius: 8px; border: 1px solid var(--border); margin-bottom: 12px; flex-wrap: wrap; gap: 12px;">
           <div>
-            <div style="font-size: 13px; font-weight: 600; margin-bottom: 2px;">外部设备连接总开关</div>
+            <div style="font-size: 13px; font-weight: 600; margin-bottom: 2px;">外部设备免密访问开关</div>
             <div id="remoteStatusText" style="font-size: 12px; color: var(--muted);">正在读取...</div>
           </div>
           <label class="switch">
@@ -446,30 +409,15 @@ export class WebConsole {
           </label>
         </div>
 
-        <!-- Connection Details (Password, IP, Links) -->
+        <!-- Connection Details (Address & Direct Usage) -->
         <div id="remoteDetails" style="display: none; background: #080808; padding: 14px 16px; border-radius: 8px; border: 1px solid var(--border); font-size: 13px;">
-          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
             <div>
-              <span style="color: var(--muted);">外机访问密码：</span>
-              <code id="pwdDisplay" style="font-size: 13px; font-weight: 600; letter-spacing: 0.5px;">888888</code>
+              <span style="color: var(--muted);">局域网直接访问地址：</span>
+              <code id="lanUrlText" style="font-size: 13px; font-weight: 600;"></code>
+              <span style="font-size: 11px; color: var(--dim); margin-left: 8px;">(同一 Wi-Fi 下任何设备直接打开即可，无需密码)</span>
             </div>
-            <button class="secondary" onclick="editPassword()">修改密码</button>
-          </div>
-
-          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
-            <div>
-              <span style="color: var(--muted);">局域网访问地址：</span>
-              <code id="lanUrlText" style="font-size: 12px;"></code>
-            </div>
-            <button class="secondary" onclick="copyLanUrl()">复制地址</button>
-          </div>
-
-          <div style="display: flex; align-items: center; justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--border); flex-wrap: wrap; gap: 8px;">
-            <div>
-              <span style="color: var(--muted);">一键免密直连链接：</span>
-              <span style="font-size: 11px; color: var(--dim);">(发给手机点开自动进入，免输密码)</span>
-            </div>
-            <button onclick="copyLanShareUrl()">复制免密直连链接</button>
+            <button onclick="copyLanUrl()">复制地址</button>
           </div>
         </div>
       </div>
@@ -563,22 +511,7 @@ export class WebConsole {
   <script>
     const PORT = ${port};
     const isLocalHost = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
-    let globalRemoteAccess = { enabled: false, secret: '888888', lanIps: [] };
-
-    // 1. Initial Auth Token Handling from URL Query
-    (function initAuthFromQuery() {
-      const params = new URLSearchParams(window.location.search);
-      const urlSecret = params.get('admin_secret') || params.get('pwd');
-      if (urlSecret) {
-        sessionStorage.setItem('wb_auth', urlSecret);
-        document.cookie = 'wb_auth=' + encodeURIComponent(urlSecret) + '; path=/; SameSite=Lax';
-        window.history.replaceState({}, document.title, window.location.pathname);
-      }
-    })();
-
-    function getAuthSecret() {
-      return sessionStorage.getItem('wb_auth') || '';
-    }
+    let globalRemoteAccess = { enabled: false, lanIps: [] };
 
     function showToast(msg, isSuccess = true) {
       const toast = document.getElementById('toast');
@@ -602,51 +535,11 @@ export class WebConsole {
         .replace(/'/g, '&#39;');
     }
 
-    async function verifyIdentity() {
-      const input = document.getElementById('pwdInput');
-      const val = input.value.trim();
-      const errBox = document.getElementById('authError');
-      errBox.style.display = 'none';
-
-      if (!val) {
-        errBox.textContent = '请输入密码';
-        errBox.style.display = 'block';
-        return;
-      }
-
-      try {
-        const res = await fetch('/admin/state', {
-          headers: { 'X-Workbench-Admin-Secret': val }
-        });
-        if (res.ok) {
-          sessionStorage.setItem('wb_auth', val);
-          document.cookie = 'wb_auth=' + encodeURIComponent(val) + '; path=/; SameSite=Lax';
-          document.getElementById('authDot').className = 'dot dot-ok';
-          document.getElementById('authStatusText').textContent = '验证成功';
-          document.getElementById('authContainer').style.display = 'none';
-          document.getElementById('dashboardContainer').style.display = 'block';
-          showToast('验证成功');
-          await refreshState();
-        } else {
-          errBox.textContent = '密码错误，请重新输入';
-          errBox.style.display = 'block';
-          input.value = '';
-          input.focus();
-        }
-      } catch (err) {
-        errBox.textContent = '连接失败: ' + err.message;
-        errBox.style.display = 'block';
-      }
-    }
-
     async function adminPost(path, payload) {
       try {
-        const headers = { 'Content-Type': 'application/json' };
-        const sec = getAuthSecret();
-        if (sec) headers['X-Workbench-Admin-Secret'] = sec;
         const res = await fetch(path, {
           method: 'POST',
-          headers,
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
         if (!res.ok) {
@@ -666,17 +559,14 @@ export class WebConsole {
       checkbox.disabled = true;
 
       try {
-        const headers = { 'Content-Type': 'application/json' };
-        const sec = getAuthSecret();
-        if (sec) headers['X-Workbench-Admin-Secret'] = sec;
         const res = await fetch('/admin/remote-access', {
           method: 'POST',
-          headers,
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ enabled: checked })
         });
         if (res.ok) {
           if (checked) {
-            showToast('已开启外部设备访问', true);
+            showToast('已开启外部设备免密访问', true);
           } else {
             showToast('已关闭外部设备访问 (已阻断 403)', false);
           }
@@ -693,37 +583,6 @@ export class WebConsole {
       }
     }
 
-    async function editPassword() {
-      const current = globalRemoteAccess.secret || '888888';
-      const newPwd = prompt('请输入新的外机访问密码 (例如 123456):', current);
-      if (newPwd === null) return;
-      const trimmed = newPwd.trim();
-      if (!trimmed) {
-        showToast('密码不能为空', false);
-        return;
-      }
-      try {
-        const headers = { 'Content-Type': 'application/json' };
-        const sec = getAuthSecret();
-        if (sec) headers['X-Workbench-Admin-Secret'] = sec;
-        const res = await fetch('/admin/remote-access', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ secret: trimmed })
-        });
-        if (res.ok) {
-          sessionStorage.setItem('wb_auth', trimmed);
-          document.cookie = 'wb_auth=' + encodeURIComponent(trimmed) + '; path=/; SameSite=Lax';
-          showToast('访问密码已更新并永久保存', true);
-          await refreshState();
-        } else {
-          showToast('更新密码失败', false);
-        }
-      } catch (err) {
-        showToast('网络错误: ' + err.message, false);
-      }
-    }
-
     function copyLanUrl() {
       const primaryIp = (globalRemoteAccess.lanIps && globalRemoteAccess.lanIps[0]) || window.location.hostname;
       const lanUrl = 'http://' + primaryIp + ':' + PORT + '/ui';
@@ -731,46 +590,23 @@ export class WebConsole {
       showToast('访问地址已复制');
     }
 
-    function copyLanShareUrl() {
-      const primaryIp = (globalRemoteAccess.lanIps && globalRemoteAccess.lanIps[0]) || window.location.hostname;
-      const pwd = globalRemoteAccess.secret || '888888';
-      const shareUrl = 'http://' + primaryIp + ':' + PORT + '/ui?pwd=' + encodeURIComponent(pwd);
-      navigator.clipboard.writeText(shareUrl);
-      showToast('一键免密直连链接已复制');
-    }
-
     async function refreshState() {
       try {
-        const headers = {};
-        const sec = getAuthSecret();
-        if (sec) headers['X-Workbench-Admin-Secret'] = sec;
-        const res = await fetch('/admin/state', { headers });
-
-        if (!res.ok) {
-          if (res.status === 403 && !isLocalHost) {
-            document.getElementById('dashboardContainer').style.display = 'none';
-            document.getElementById('authContainer').style.display = 'flex';
-            document.getElementById('pwdInput').focus();
-            return;
-          }
-        }
-
-        // Authenticated or on localhost
-        document.getElementById('authContainer').style.display = 'none';
-        document.getElementById('dashboardContainer').style.display = 'block';
+        const res = await fetch('/admin/state');
+        if (!res.ok) return;
 
         const data = await res.json();
-        globalRemoteAccess = data.remoteAccess || { enabled: false, secret: '888888', lanIps: [] };
+        globalRemoteAccess = data.remoteAccess || { enabled: false, lanIps: [] };
 
         // 1. Connection status badge
         const connDot = document.getElementById('connectionDot');
         const connText = document.getElementById('connectionText');
         if (isLocalHost) {
           connDot.className = 'dot dot-ok';
-          connText.textContent = '本机直接连接 (正常)';
+          connText.textContent = '本机连接 (正常)';
         } else {
           connDot.className = 'dot dot-ok';
-          connText.textContent = '外部设备连接 (正常)';
+          connText.textContent = '局域网免密连接 (正常)';
         }
 
         // 2. Remote Access Switch & Details
@@ -785,13 +621,12 @@ export class WebConsole {
         }
 
         if (rEnabled) {
-          rBadge.innerHTML = '<span class="badge"><span class="dot dot-ok"></span>允许外部连接</span>';
-          rStatusText.innerHTML = '<span class="dot dot-ok"></span><span style="color:#ffffff;">允许外部设备连接 (设置已记忆保存)</span>';
+          rBadge.innerHTML = '<span class="badge"><span class="dot dot-ok"></span>允许免密直连</span>';
+          rStatusText.innerHTML = '<span class="dot dot-ok"></span><span style="color:#ffffff;">允许外部设备免密连接 (设置已记忆保存)</span>';
           rDetails.style.display = 'block';
 
           const primaryIp = (globalRemoteAccess.lanIps && globalRemoteAccess.lanIps[0]) || window.location.hostname;
           document.getElementById('lanUrlText').textContent = 'http://' + primaryIp + ':' + PORT + '/ui';
-          document.getElementById('pwdDisplay').textContent = globalRemoteAccess.secret || '888888';
         } else {
           rBadge.innerHTML = '<span class="badge"><span class="dot dot-danger"></span>已彻底阻断</span>';
           rStatusText.innerHTML = '<span class="dot dot-danger"></span><span style="color:var(--muted);">已彻底阻断外部连接 (403 严格保护)</span>';

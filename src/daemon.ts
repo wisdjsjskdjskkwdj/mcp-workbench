@@ -293,58 +293,26 @@ export class WorkbenchDaemon {
 
   private isAuthorizedAdmin(req: http.IncomingMessage): boolean {
     const isLoopback = this.isLoopbackAddress(req.socket.remoteAddress);
-    let providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
+    const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
 
-    // Check cookie for persistent browser authorization
-    if (!providedSecret && req.headers.cookie) {
-      const match = req.headers.cookie.match(/(?:^|;\s*)(?:wb_auth|wb_pwd)=([^;]+)/);
-      if (match) {
-        providedSecret = decodeURIComponent(match[1]);
-      }
+    // 1. If an explicit secret header was provided (e.g. from automated test or agent), validate it strictly
+    if (providedSecret) {
+      const effectiveSecret = this.registry.getRemoteAccessSecret() || this.adminSecret;
+      return (
+        this.safeCompare(providedSecret, effectiveSecret) ||
+        this.safeCompare(providedSecret, this.adminSecret)
+      );
     }
 
-    // Check URL query parameter if present
-    if (!providedSecret && req.url) {
-      try {
-        const u = new URL(req.url, `http://${this.host}:${this.port}`);
-        const qp = u.searchParams.get("admin_secret") || u.searchParams.get("pwd");
-        if (qp) providedSecret = qp;
-      } catch {}
-    }
-
-    const effectiveSecret = this.registry.getRemoteAccessSecret() || this.adminSecret;
-
-    // 1. Direct Secret Match (valid for external devices, local CLI, and test scripts)
-    if (
-      this.safeCompare(providedSecret, effectiveSecret) ||
-      this.safeCompare(providedSecret, this.adminSecret)
-    ) {
+    // 2. Loopback Host Direct Trust (127.0.0.1 / localhost)
+    if (isLoopback) {
       return true;
     }
 
-    // 2. Loopback Host Same-Origin Verification (ONLY granted to 127.0.0.1 / localhost)
-    // External LAN devices CANNOT bypass with same-origin; they MUST provide the secret!
-    if (isLoopback) {
-      const secFetchSite = String(req.headers["sec-fetch-site"] ?? "").toLowerCase();
-      const origin = String(req.headers["origin"] ?? "").toLowerCase();
-      const referer = String(req.headers["referer"] ?? "").toLowerCase();
-
-      const expectedLocalOrigins = [
-        `http://127.0.0.1:${this.port}`,
-        `http://localhost:${this.port}`,
-      ];
-
-      const isLocalOrigin = expectedLocalOrigins.some(
-        (exp) => origin === exp || referer.startsWith(exp)
-      );
-
-      if (secFetchSite === "same-origin" && (isLocalOrigin || !origin)) {
-        return true;
-      }
-
-      if (isLocalOrigin && (secFetchSite === "same-origin" || secFetchSite === "none" || !secFetchSite)) {
-        return true;
-      }
+    // 3. Remote LAN Direct Trust when Remote Access Switch is ON!
+    // As per user rule: LAN devices do NOT require any password when switch is enabled.
+    if (this.registry.isRemoteAccessEnabled()) {
+      return true;
     }
 
     return false;
