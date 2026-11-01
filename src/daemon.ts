@@ -39,7 +39,7 @@ export class WorkbenchDaemon {
   private readonly configPath: string;
   private readonly lockPath: string;
   private readonly port: number;
-  private readonly host = "0.0.0.0";
+  private readonly host = "127.0.0.1";
   private readonly token: string;
   private readonly adminSecret: string;
 
@@ -295,23 +295,13 @@ export class WorkbenchDaemon {
     const isLoopback = this.isLoopbackAddress(req.socket.remoteAddress);
     const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
 
-    // 1. If an explicit secret header was provided (e.g. from automated test or agent), validate it strictly
+    // 1. Explicit human or test adminSecret validation
     if (providedSecret) {
-      const effectiveSecret = this.registry.getRemoteAccessSecret() || this.adminSecret;
-      return (
-        this.safeCompare(providedSecret, effectiveSecret) ||
-        this.safeCompare(providedSecret, this.adminSecret)
-      );
+      return this.safeCompare(providedSecret, this.adminSecret);
     }
 
-    // 2. Loopback Host Direct Trust (127.0.0.1 / localhost)
+    // 2. Loopback host direct trust (127.0.0.1 / localhost)
     if (isLoopback) {
-      return true;
-    }
-
-    // 3. Remote LAN Direct Trust when Remote Access Switch is ON!
-    // As per user rule: LAN devices do NOT require any password when switch is enabled.
-    if (this.registry.isRemoteAccessEnabled()) {
       return true;
     }
 
@@ -378,26 +368,6 @@ export class WorkbenchDaemon {
     this.server = http.createServer(async (req, res) => {
       const url = new URL(req.url ?? "/", `http://${this.host}:${this.port}`);
 
-      // 0. Global LAN / Remote Access Boundary Fence (External IP 403 when remoteAccessEnabled is false)
-      const isLoopback = this.isLoopbackAddress(req.socket.remoteAddress);
-      if (!isLoopback && !this.registry.isRemoteAccessEnabled()) {
-        const acceptHeader = String(req.headers.accept ?? "");
-        if (url.pathname === "/ui" || acceptHeader.includes("text/html")) {
-          res.writeHead(403, { "Content-Type": "text/html; charset=utf-8" });
-          res.end(this.webConsole.renderForbiddenHtml());
-          return;
-        }
-        res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(
-          JSON.stringify({
-            error: "REMOTE_ACCESS_DISABLED",
-            message:
-              "Remote / LAN access is disabled on this MCP Workbench host. Enable it in the Web Console under Remote Access Settings.",
-          })
-        );
-        return;
-      }
-
       // 1. Public Health Check
       if (req.method === "GET" && url.pathname === "/health") {
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -452,32 +422,6 @@ export class WorkbenchDaemon {
         const enabled = this.registry.setWebUiEnabled(Boolean(parsed.enabled));
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ status: "ok", webUiEnabled: enabled }));
-        return;
-      }
-
-      if (req.method === "POST" && url.pathname === "/admin/remote-access") {
-        if (!this.isAuthorizedAdmin(req)) {
-          res.writeHead(403, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or unauthorized origin" }));
-          return;
-        }
-        let body = "";
-        for await (const chunk of req) body += chunk;
-        const parsed = JSON.parse(body);
-        if (typeof parsed.enabled === "boolean") {
-          this.registry.setRemoteAccessEnabled(parsed.enabled);
-        }
-        if (typeof parsed.secret === "string" && parsed.secret.trim()) {
-          this.registry.setRemoteAccessSecret(parsed.secret.trim());
-        }
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(
-          JSON.stringify({
-            status: "ok",
-            remoteAccessEnabled: this.registry.isRemoteAccessEnabled(),
-            remoteAccessSecret: this.registry.getRemoteAccessSecret() || this.adminSecret,
-          })
-        );
         return;
       }
 

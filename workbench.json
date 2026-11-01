@@ -87,7 +87,5 @@
       "autoRestart": true
     }
   },
-  "webUiEnabled": true,
-  "remoteAccessEnabled": true,
-  "remoteAccessSecret": "888888"
+  "webUiEnabled": true
 }

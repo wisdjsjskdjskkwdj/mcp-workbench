@@ -234,12 +234,16 @@ export class GatewayCore extends EventEmitter {
 
           let record = this.registry.resolveToolByExposedName(toolName);
           if (!record) {
-            // Defensive cold-start grace period: wait up to 3s if any downstream server is still handshaking
-            for (let i = 0; i < 30; i++) {
-              const anyHandshaking = this.registry
-                .getAllRuntimeStates()
-                .some((s) => s.phase === "handshaking");
-              if (!anyHandshaking) break;
+            // Defensive cold-start grace period: wait up to 3.5s if any enabled downstream server is still starting/handshaking
+            for (let i = 0; i < 35; i++) {
+              const anyStarting = this.registry
+                .getDesiredServers()
+                .filter((ds) => ds.enabled)
+                .some((ds) => {
+                  const state = this.registry.getRuntimeState(ds.id);
+                  return !state || state.phase === "handshaking" || state.phase === "stopped";
+                });
+              if (!anyStarting) break;
               await new Promise((r) => setTimeout(r, 100));
               record = this.registry.resolveToolByExposedName(toolName);
               if (record) break;

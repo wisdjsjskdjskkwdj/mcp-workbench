@@ -1,4 +1,3 @@
-import os from "node:os";
 import type { WorkbenchRegistry } from "./registry.js";
 import type { PolicyGuard } from "./policy_guard.js";
 import type { SecretVault } from "./secret_vault.js";
@@ -7,16 +6,14 @@ import type { SoftwareBridge } from "./software_bridge.js";
 import type { ContextProfileRouter } from "./profile_router.js";
 
 /**
- * Production Module D (v0.3.0 Minimalist Edition):
+ * Production Module D (v0.3.0 Minimalist Local Edition):
  * Built-in Zero-Dependency Web Control & Human Approval Workbench (`WebConsole`).
  *
  * Design Guidelines:
  * - Minimalist Black & White palette (--bg: #000000, --card: #111111, --border: #222222, text: #ffffff / #888888)
- * - Strict Status Indicator Lights: Green (#22c55e) for Normal/Active/Running, Red (#ef4444) for Stopped/Blocked/Alert
- * - 100% Password-Free on LAN: Remote access is controlled solely by the host toggle switch.
- *   When ON: All LAN devices connect directly with zero passwords or authentication modals.
- *   When OFF: External devices are strictly 403 Forbidden.
- * - Mobile responsive layout with table horizontal scroll.
+ * - Strict Status Indicator Lights: Green (#22c55e) for Normal/Active/Running, Red (#ef4444) for Stopped/Alert
+ * - 100% Localhost direct access: clean, fast, private, zero unnecessary network overhead.
+ * - Responsive layout with table horizontal scroll.
  */
 export class WebConsole {
   private readonly registry: WorkbenchRegistry;
@@ -42,28 +39,11 @@ export class WebConsole {
     this.profileRouter = profileRouter;
   }
 
-  public getLanIps(): string[] {
-    const interfaces = os.networkInterfaces();
-    const ips: string[] = [];
-    for (const name of Object.keys(interfaces)) {
-      for (const net of interfaces[name] ?? []) {
-        if (net.family === "IPv4" && !net.internal) {
-          ips.push(net.address);
-        }
-      }
-    }
-    return ips;
-  }
-
   public getDashboardState(): Record<string, any> {
     return {
       version: "0.3.0",
       webUiEnabled: this.registry.isWebUiEnabled(),
       timestamp: new Date().toISOString(),
-      remoteAccess: {
-        enabled: this.registry.isRemoteAccessEnabled(),
-        lanIps: this.getLanIps(),
-      },
       servers: this.registry.getAllRuntimeStates(),
       counts: {
         tools: this.registry.getAllTools().length,
@@ -79,63 +59,6 @@ export class WebConsole {
       clients: this.clientBinder.scanClients(),
       recentAuditLogs: this.policyGuard.getAuditLogs(30),
     };
-  }
-
-  /**
-   * Minimalist Black & White 403 Forbidden page returned to external devices
-   * when LAN remote access switch is turned OFF on the host.
-   */
-  public renderForbiddenHtml(): string {
-    return `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>访问受限 - 403 Forbidden</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      background: #000000;
-      color: #ffffff;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
-    }
-    .box {
-      background: #111111;
-      border: 1px solid #222222;
-      border-radius: 12px;
-      padding: 36px 32px;
-      max-width: 420px;
-      width: 100%;
-      text-align: center;
-    }
-    .dot {
-      display: inline-block;
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: #ef4444;
-      box-shadow: 0 0 10px rgba(239, 68, 68, 0.6);
-      margin-bottom: 16px;
-    }
-    h1 { font-size: 18px; font-weight: 600; margin-bottom: 10px; }
-    p { font-size: 13px; color: #888888; line-height: 1.6; }
-    .code { font-size: 11px; color: #555555; margin-top: 24px; letter-spacing: 0.5px; }
-  </style>
-</head>
-<body>
-  <div class="box">
-    <div class="dot"></div>
-    <h1>访问受限</h1>
-    <p>主机当前已关闭局域网外部设备远程访问。<br />如需连接，请在电脑端控制面板中开启「局域网外部设备访问」开关。</p>
-    <div class="code">403 FORBIDDEN · MCP WORKBENCH</div>
-  </div>
-</body>
-</html>`;
   }
 
   public renderHtmlConsole(port: number): string {
@@ -320,44 +243,6 @@ export class WebConsole {
     }
     .bar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 
-    /* Minimalist Toggle Switch */
-    .switch {
-      position: relative;
-      display: inline-block;
-      width: 44px;
-      height: 24px;
-      flex-shrink: 0;
-    }
-    .switch input { opacity: 0; width: 0; height: 0; }
-    .slider {
-      position: absolute;
-      cursor: pointer;
-      top: 0; left: 0; right: 0; bottom: 0;
-      background-color: #222222;
-      transition: all 0.2s ease;
-      border-radius: 999px;
-      border: 1px solid #333333;
-    }
-    .slider:before {
-      position: absolute;
-      content: "";
-      height: 16px;
-      width: 16px;
-      left: 3px;
-      bottom: 3px;
-      background-color: #888888;
-      transition: all 0.2s ease;
-      border-radius: 50%;
-    }
-    input:checked + .slider {
-      background-color: #15803d;
-      border-color: var(--ok);
-    }
-    input:checked + .slider:before {
-      transform: translateX(20px);
-      background-color: #ffffff;
-    }
-
     /* Minimalist Toast Feedback */
     #toast {
       position: fixed;
@@ -390,57 +275,22 @@ export class WebConsole {
 <body>
   <div id="toast"><span id="toastDot" class="dot dot-ok"></span><span id="toastMsg"></span></div>
 
-  <!-- Main Workbench Dashboard View (Always Direct & Password-Free on LAN) -->
   <div id="dashboardContainer">
     <header>
       <div class="title-group">
         <h1>MCP Workbench 控制台</h1>
-        <p>多驱动统一网关 · 权限策略防火墙 · 状态监控中心</p>
+        <p>多驱动统一网关 · 权限策略防火墙 · 本机监控中心</p>
       </div>
       <div class="bar" style="align-items: center; margin-bottom: 0;">
         <span id="connectionBadge" class="badge">
-          <span id="connectionDot" class="dot dot-ok"></span>
-          <span id="connectionText">检测中...</span>
+          <span class="dot dot-ok"></span>
+          <span>本机直接连接 (正常)</span>
         </span>
         <button class="secondary" onclick="refreshState()">刷新</button>
       </div>
     </header>
 
     <div class="grid">
-      <!-- Remote Access Control Card (Zero Password, Controlled by Host Switch) -->
-      <div class="card" style="grid-column: 1 / -1;">
-        <h2>
-          <span>局域网外部设备访问</span>
-          <span id="remoteAccessBadge"></span>
-        </h2>
-        <div style="font-size: 13px; color: var(--muted); margin-bottom: 14px;">
-          控制是否允许同一 Wi-Fi 或局域网下的手机、平板或其他电脑免密直接连接。设置自动持久化记忆。
-        </div>
-
-        <div style="display: flex; align-items: center; justify-content: space-between; background: #080808; padding: 14px 16px; border-radius: 8px; border: 1px solid var(--border); margin-bottom: 12px; flex-wrap: wrap; gap: 12px;">
-          <div>
-            <div style="font-size: 13px; font-weight: 600; margin-bottom: 2px;">外部设备免密访问开关</div>
-            <div id="remoteStatusText" style="font-size: 12px; color: var(--muted);">正在读取...</div>
-          </div>
-          <label class="switch">
-            <input type="checkbox" id="remoteSwitchCheckbox" onchange="onRemoteSwitchChanged(this.checked)" />
-            <span class="slider"></span>
-          </label>
-        </div>
-
-        <!-- Connection Details (Address & Direct Usage) -->
-        <div id="remoteDetails" style="display: none; background: #080808; padding: 14px 16px; border-radius: 8px; border: 1px solid var(--border); font-size: 13px;">
-          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
-            <div>
-              <span style="color: var(--muted);">局域网直接访问地址：</span>
-              <code id="lanUrlText" style="font-size: 13px; font-weight: 600;"></code>
-              <span style="font-size: 11px; color: var(--dim); margin-left: 8px;">(同一 Wi-Fi 下任何设备直接打开即可，无需密码)</span>
-            </div>
-            <button onclick="copyLanUrl()">复制地址</button>
-          </div>
-        </div>
-      </div>
-
       <!-- Pending High-Risk Approvals -->
       <div class="card">
         <h2>
@@ -529,8 +379,6 @@ export class WebConsole {
 
   <script>
     const PORT = ${port};
-    const isLocalHost = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
-    let globalRemoteAccess = { enabled: false, lanIps: [] };
 
     function showToast(msg, isSuccess = true) {
       const toast = document.getElementById('toast');
@@ -571,89 +419,15 @@ export class WebConsole {
       await refreshState();
     }
 
-    async function onRemoteSwitchChanged(checked) {
-      const checkbox = document.getElementById('remoteSwitchCheckbox');
-      const statusText = document.getElementById('remoteStatusText');
-      statusText.innerHTML = '<span style="color:var(--muted);">正在保存设置...</span>';
-      checkbox.disabled = true;
-
-      try {
-        const res = await fetch('/admin/remote-access', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ enabled: checked })
-        });
-        if (res.ok) {
-          if (checked) {
-            showToast('已开启外部设备免密访问', true);
-          } else {
-            showToast('已关闭外部设备访问 (已阻断 403)', false);
-          }
-        } else {
-          checkbox.checked = !checked;
-          showToast('设置保存失败', false);
-        }
-      } catch (err) {
-        checkbox.checked = !checked;
-        showToast('网络错误: ' + err.message, false);
-      } finally {
-        checkbox.disabled = false;
-        await refreshState();
-      }
-    }
-
-    function copyLanUrl() {
-      const primaryIp = (globalRemoteAccess.lanIps && globalRemoteAccess.lanIps[0]) || window.location.hostname;
-      const lanUrl = 'http://' + primaryIp + ':' + PORT + '/ui';
-      navigator.clipboard.writeText(lanUrl);
-      showToast('访问地址已复制');
-    }
-
     async function refreshState() {
       try {
         const res = await fetch('/admin/state');
         if (!res.ok) return;
 
         const data = await res.json();
-        globalRemoteAccess = data.remoteAccess || { enabled: false, lanIps: [] };
 
-        // 1. Connection status badge
-        const connDot = document.getElementById('connectionDot');
-        const connText = document.getElementById('connectionText');
-        if (isLocalHost) {
-          connDot.className = 'dot dot-ok';
-          connText.textContent = '本机连接 (正常)';
-        } else {
-          connDot.className = 'dot dot-ok';
-          connText.textContent = '局域网免密连接 (正常)';
-        }
-
-        // 2. Remote Access Switch & Details
-        const rEnabled = Boolean(globalRemoteAccess.enabled);
-        const rBadge = document.getElementById('remoteAccessBadge');
-        const rStatusText = document.getElementById('remoteStatusText');
-        const rDetails = document.getElementById('remoteDetails');
-        const checkbox = document.getElementById('remoteSwitchCheckbox');
-
-        if (!checkbox.disabled) {
-          checkbox.checked = rEnabled;
-        }
-
-        if (rEnabled) {
-          rBadge.innerHTML = '<span class="badge"><span class="dot dot-ok"></span>允许免密直连</span>';
-          rStatusText.innerHTML = '<span class="dot dot-ok"></span><span style="color:#ffffff;">允许外部设备免密连接 (设置已记忆保存)</span>';
-          rDetails.style.display = 'block';
-
-          const primaryIp = (globalRemoteAccess.lanIps && globalRemoteAccess.lanIps[0]) || window.location.hostname;
-          document.getElementById('lanUrlText').textContent = 'http://' + primaryIp + ':' + PORT + '/ui';
-        } else {
-          rBadge.innerHTML = '<span class="badge"><span class="dot dot-danger"></span>已彻底阻断</span>';
-          rStatusText.innerHTML = '<span class="dot dot-danger"></span><span style="color:var(--muted);">已彻底阻断外部连接 (403 严格保护)</span>';
-          rDetails.style.display = 'none';
-        }
-
-        // 3. Pending Approvals
-        const pCount = data.pendingApprovals.length;
+        // 1. Pending Approvals
+        const pCount = (data.pendingApprovals || []).length;
         const pDot = document.getElementById('pendingDot');
         const pCountText = document.getElementById('pendingCountText');
         if (pCount > 0) {
@@ -664,17 +438,17 @@ export class WebConsole {
           pCountText.textContent = '安全无待办';
         }
 
-        document.getElementById('pendingTable').innerHTML = data.pendingApprovals.map(p =>
+        document.getElementById('pendingTable').innerHTML = (data.pendingApprovals || []).map(p =>
           '<tr><td>' + esc(p.approvalToken) + '</td><td>' + esc(p.targetTool) + '</td><td><code>' + esc(p.argsPreview) + '</code></td>' +
           '<td><button onclick="adminPost(\'/admin/approve\',{approval_token:\'' + esc(p.approvalToken) + '\'})">批准</button> ' +
           '<button class="danger" onclick="adminPost(\'/admin/reject\',{approval_token:\'' + esc(p.approvalToken) + '\'})">拒绝</button></td></tr>'
         ).join('') || '<tr><td colspan="4" style="color:var(--muted)">暂无待审批高危请求</td></tr>';
 
-        // 4. Managed Servers
+        // 2. Managed Servers
         document.getElementById('serverStats').textContent =
           '工具: ' + data.counts.tools + ' | 资源: ' + data.counts.resources + ' | 提示词: ' + data.counts.prompts;
 
-        document.getElementById('serverTable').innerHTML = data.servers.map(s => {
+        document.getElementById('serverTable').innerHTML = (data.servers || []).map(s => {
           const isRunning = s.phase === 'running';
           const dotHtml = isRunning ? '<span class="dot dot-ok"></span>' : '<span class="dot dot-danger"></span>';
           const statusText = isRunning ? '运行中' : (s.phase || '已停止');
@@ -683,7 +457,7 @@ export class WebConsole {
             '<td><button class="secondary" onclick="adminPost(\'/admin/server-action\',{action:\'restart\',id:\'' + esc(s.serverId) + '\'})">重启</button></td></tr>';
         }).join('');
 
-        // 5. Clients
+        // 3. Clients
         document.getElementById('clientTable').innerHTML = (data.clients || []).map(c => {
           const isBound = c.status === 'bound';
           const dotHtml = isBound ? '<span class="dot dot-ok"></span>' : '<span class="dot dot-danger"></span>';
@@ -696,20 +470,20 @@ export class WebConsole {
             '</td></tr>';
         }).join('');
 
-        // 6. Policies
+        // 4. Policies
         document.getElementById('policyTable').innerHTML = (data.policyRules || []).map(r =>
           '<tr><td>' + esc(r.ruleId) + '</td><td><code>' + esc(r.targetTool) + '</code></td><td>' + esc(r.riskLevel) + '</td><td><code>' + esc(r.denyParamRegex || '-') + '</code></td>' +
           '<td><button class="danger" onclick="adminPost(\'/admin/policy-action\',{action:\'delete\',rule_id:\'' + esc(r.ruleId) + '\'})">删除</button></td></tr>'
         ).join('');
 
-        // 7. Secrets
-        document.getElementById('secretTable').innerHTML = data.secrets.map(sec =>
+        // 5. Secrets
+        document.getElementById('secretTable').innerHTML = (data.secrets || []).map(sec =>
           '<tr><td>' + esc(sec.key) + '</td><td><code>' + esc(sec.placeholder) + '</code></td>' +
           '<td><button class="danger" onclick="adminPost(\'/admin/secret-delete\',{key:\'' + esc(sec.key) + '\'})">删除</button></td></tr>'
         ).join('');
 
-        // 8. Flight Recorder Audit
-        document.getElementById('auditTable').innerHTML = data.recentAuditLogs.slice().reverse().map(a => {
+        // 6. Flight Recorder Audit
+        document.getElementById('auditTable').innerHTML = (data.recentAuditLogs || []).slice().reverse().map(a => {
           const isAllowed = a.decision === 'allowed' || a.decision === 'approved';
           const decDot = isAllowed ? '<span class="dot dot-ok"></span>' : '<span class="dot dot-danger"></span>';
           const isSafe = a.riskLevel === 'safe';
@@ -747,7 +521,7 @@ export class WebConsole {
       document.getElementById('secVal').value = '';
     }
 
-    // Initial load
+    // Initial load + Auto-refresh every 2.5s
     refreshState();
     setInterval(refreshState, 2500);
   </script>
