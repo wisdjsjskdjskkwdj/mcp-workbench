@@ -11,7 +11,7 @@ import type { ContextProfileRouter } from "./profile_router.js";
  * Built-in Zero-Dependency Web Control & Human Approval Workbench (`WebConsole`).
  * Supports:
  * - Host password-free Same-Origin direct access
- * - Remote / LAN device boundary control with persistent memory & admin token protection
+ * - Remote / LAN device boundary control with toggle slider switch, real-time feedback toast & persistent memory
  */
 export class WebConsole {
   private readonly registry: WorkbenchRegistry;
@@ -160,7 +160,10 @@ export class WebConsole {
       font-weight: 600;
       cursor: pointer;
       font-size: 12px;
+      transition: all 0.15s ease;
     }
+    button:hover { filter: brightness(1.1); }
+    button:active { transform: scale(0.97); }
     button.danger { background: var(--danger); color: #fff; }
     button.secondary { background: #475569; color: #fff; }
     input, select {
@@ -172,9 +175,82 @@ export class WebConsole {
       font-size: 12px;
     }
     .bar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+
+    /* Modern Toggle Slider Switch */
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 48px;
+      height: 26px;
+      flex-shrink: 0;
+    }
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+    .slider {
+      position: absolute;
+      cursor: pointer;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background-color: #334155;
+      transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+    }
+    .slider:before {
+      position: absolute;
+      content: "";
+      height: 18px;
+      width: 18px;
+      left: 3px;
+      bottom: 3px;
+      background-color: #ffffff;
+      transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+      border-radius: 50%;
+      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.35);
+    }
+    input:checked + .slider {
+      background-color: #22c55e;
+      border-color: #16a34a;
+      box-shadow: 0 0 12px rgba(34, 197, 94, 0.45);
+    }
+    input:checked + .slider:before {
+      transform: translateX(22px);
+    }
+
+    /* Floating Real-Time Feedback Toast Banner */
+    #toast {
+      position: fixed;
+      top: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-20px);
+      background: #15803d;
+      color: #fff;
+      padding: 10px 22px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 12px 30px -4px rgba(0, 0, 0, 0.6);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      z-index: 10000;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    #toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+      pointer-events: auto;
+    }
   </style>
 </head>
 <body>
+  <div id="toast"></div>
+
   <header>
     <div>
       <h1>MCP Workbench Control Center <span class="badge">v0.3.0 Production</span></h1>
@@ -203,26 +279,44 @@ export class WebConsole {
       </table>
     </div>
 
-    <div class="card">
-      <h2><span>局域网 / 外部设备连接管理 (Remote Access)</span><span id="remoteAccessBadge"></span></h2>
-      <div style="font-size:13px; color:var(--muted); margin-bottom:12px;">
-        允许手机、平板或其他电脑通过局域网连接控制台与 MCP 网关。具备设置记忆持久化功能。
+    <div class="card" style="border: 1px solid rgba(56, 189, 248, 0.3);">
+      <h2>
+        <span>局域网 / 外部设备连接管理</span>
+        <span id="remoteAccessBadge"></span>
+      </h2>
+      <div style="font-size:13px; color:var(--muted); margin-bottom:14px;">
+        允许手机、平板或其他设备通过局域网连接控制台与 MCP 网关。具备设置记忆持久化功能。
       </div>
-      <div class="bar" style="align-items: center; margin-bottom: 12px;">
-        <button id="remoteToggleBtn" onclick="toggleRemoteAccess()">开启局域网访问</button>
-        <span id="remoteStatusText" style="font-size:13px; margin-left: 6px;"></span>
-      </div>
-      <div id="remoteDetails" style="display:none; background:#0f172a; padding:12px; border-radius:8px; border:1px solid var(--border); font-size:13px;">
-        <div style="margin-bottom:8px;">
-          <b>局域网访问地址：</b> <code id="lanUrlText" style="color:var(--accent); font-size:13px;"></code>
+
+      <!-- Real interactive toggle switch with instant visual feedback -->
+      <div style="display:flex; align-items:center; justify-content:space-between; background:#0f172a; padding:12px 16px; border-radius:10px; border:1px solid var(--border); margin-bottom:12px;">
+        <div style="display:flex; flex-direction:column; gap:3px;">
+          <b style="font-size:13px; color:var(--text); display:flex; align-items:center; gap:6px;">
+            局域网外机访问开关
+          </b>
+          <span id="remoteStatusText" style="font-size:12px; color:var(--muted);">
+            正在检测开关状态...
+          </span>
         </div>
-        <div style="margin-bottom:8px; display:flex; align-items:center; gap:8px;">
-          <b>外机连接密钥：</b> <code id="lanSecretText" style="color:#f59e0b; font-size:13px;"></code>
+        <label class="switch">
+          <input type="checkbox" id="remoteSwitchCheckbox" onchange="onRemoteSwitchChanged(this.checked)" />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <!-- LAN details accordion -->
+      <div id="remoteDetails" style="display:none; transition: all 0.3s ease; background:#090d16; padding:14px; border-radius:10px; border:1px solid rgba(34, 197, 94, 0.3); font-size:13px;">
+        <div style="margin-bottom:10px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+          <div><b>局域网访问地址：</b> <code id="lanUrlText" style="color:var(--accent); font-size:13px;"></code></div>
+          <button class="secondary" style="padding:2px 8px; font-size:11px;" onclick="copyLanUrl()">复制地址</button>
+        </div>
+        <div style="margin-bottom:10px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+          <div><b>外机连接密钥：</b> <code id="lanSecretText" style="color:#f59e0b; font-size:13px;"></code></div>
           <button class="secondary" style="padding:2px 8px; font-size:11px;" onclick="copyLanSecret()">复制密钥</button>
         </div>
-        <div style="display:flex; align-items:center; gap:8px;">
-          <b>外机免密直连链接：</b>
-          <button class="secondary" style="padding:2px 8px; font-size:11px;" onclick="copyLanShareUrl()">复制外机直连链接</button>
+        <div style="display:flex; align-items:center; justify-content:space-between; padding-top:8px; border-top:1px dashed var(--border); flex-wrap:wrap; gap:8px;">
+          <div><b style="color:#4ade80;">📱 外机免密直连链接：</b> <span style="font-size:11px; color:var(--muted);">(发到手机直接点开，免输密码)</span></div>
+          <button style="padding:4px 10px; font-size:12px; background:#22c55e; color:#fff;" onclick="copyLanShareUrl()">📋 一键复制直连链接</button>
         </div>
       </div>
     </div>
@@ -299,6 +393,18 @@ export class WebConsole {
       }
     })();
 
+    function showToast(msg, isSuccess = true) {
+      const toast = document.getElementById('toast');
+      toast.textContent = msg;
+      toast.style.background = isSuccess ? '#15803d' : '#b45309';
+      toast.style.borderColor = isSuccess ? '#22c55e' : '#f59e0b';
+      toast.className = 'show';
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => {
+        toast.className = '';
+      }, 2600);
+    }
+
     function esc(str) {
       return String(str ?? '')
         .replace(/&/g, '&amp;')
@@ -336,12 +442,67 @@ export class WebConsole {
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
-          alert(err.message || err.error || '操作失败');
+          showToast(err.message || err.error || '操作失败', false);
         }
       } catch (err) {
         console.error('adminPost failed:', err);
       }
       await refreshState();
+    }
+
+    async function onRemoteSwitchChanged(checked) {
+      const checkbox = document.getElementById('remoteSwitchCheckbox');
+      const statusText = document.getElementById('remoteStatusText');
+      statusText.innerHTML = '<span style="color:var(--accent);">⏳ 正在同步设置并保存...</span>';
+      checkbox.disabled = true;
+
+      try {
+        const headers = { 'Content-Type': 'application/json' };
+        const sec = getAdminSecretHeader();
+        if (sec) headers['X-Workbench-Admin-Secret'] = sec;
+        const res = await fetch('/admin/remote-access', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ enabled: checked })
+        });
+        if (res.ok) {
+          if (checked) {
+            showToast('✓ 局域网访问已开启！设置已保存记忆，外机可通过密钥接入。', true);
+          } else {
+            showToast('✕ 局域网访问已关闭！设置已保存记忆，所有外机彻底 403 阻断。', false);
+          }
+        } else {
+          checkbox.checked = !checked;
+          showToast('切换失败，请检查连接', false);
+        }
+      } catch (err) {
+        checkbox.checked = !checked;
+        showToast('网络错误: ' + err.message, false);
+      } finally {
+        checkbox.disabled = false;
+        await refreshState();
+      }
+    }
+
+    function copyLanUrl() {
+      const primaryIp = (globalRemoteAccess.lanIps && globalRemoteAccess.lanIps[0]) || window.location.hostname;
+      const lanUrl = 'http://' + primaryIp + ':' + PORT + '/ui';
+      navigator.clipboard.writeText(lanUrl);
+      showToast('📋 局域网访问地址已复制到剪贴板！', true);
+    }
+
+    function copyLanSecret() {
+      if (globalRemoteAccess.secret) {
+        navigator.clipboard.writeText(globalRemoteAccess.secret);
+        showToast('🔑 外机连接密钥已复制到剪贴板！', true);
+      }
+    }
+
+    function copyLanShareUrl() {
+      const primaryIp = (globalRemoteAccess.lanIps && globalRemoteAccess.lanIps[0]) || window.location.hostname;
+      const shareUrl = 'http://' + primaryIp + ':' + PORT + '/ui?admin_secret=' + encodeURIComponent(globalRemoteAccess.secret || '');
+      navigator.clipboard.writeText(shareUrl);
+      showToast('📱 外机一键免密直连链接已复制！可直接发送给手机/平板。', true);
     }
 
     async function refreshState() {
@@ -372,29 +533,29 @@ export class WebConsole {
           connBadge.style.color = '#38bdf8';
         }
 
-        // 2. Remote Access Card
+        // 2. Remote Access Switch & Details
         const rEnabled = Boolean(globalRemoteAccess.enabled);
         const rBadge = document.getElementById('remoteAccessBadge');
-        const rBtn = document.getElementById('remoteToggleBtn');
-        const rText = document.getElementById('remoteStatusText');
+        const rStatusText = document.getElementById('remoteStatusText');
         const rDetails = document.getElementById('remoteDetails');
+        const checkbox = document.getElementById('remoteSwitchCheckbox');
+
+        if (!checkbox.disabled) {
+          checkbox.checked = rEnabled;
+        }
 
         if (rEnabled) {
-          rBadge.innerHTML = '<span class="badge" style="background:rgba(34,197,94,0.2); color:#4ade80;">✓ 局域网访问已开启</span>';
-          rBtn.textContent = '关闭局域网访问';
-          rBtn.className = 'danger';
-          rText.innerHTML = '<span style="color:#4ade80;">外部设备可通过局域网连接</span>';
+          rBadge.innerHTML = '<span class="badge" style="background:rgba(34,197,94,0.2); color:#4ade80;">✓ 局域网已开启</span>';
+          rStatusText.innerHTML = '<span style="color:#4ade80; font-weight:500;">✓ 已允许外部设备连接 (设置已记忆保存)</span>';
           rDetails.style.display = 'block';
 
           const primaryIp = (globalRemoteAccess.lanIps && globalRemoteAccess.lanIps[0]) || window.location.hostname;
           const lanUrl = 'http://' + primaryIp + ':' + PORT + '/ui';
           document.getElementById('lanUrlText').textContent = lanUrl;
-          document.getElementById('lanSecretText').textContent = globalRemoteAccess.secret || '(未配置)';
+          document.getElementById('lanSecretText').textContent = globalRemoteAccess.secret || '(已配置)';
         } else {
-          rBadge.innerHTML = '<span class="badge" style="background:#451a03; color:#fbbf24;">✕ 仅限本机访问 (外机403)</span>';
-          rBtn.textContent = '开启局域网访问';
-          rBtn.className = '';
-          rText.innerHTML = '<span style="color:var(--muted);">外机请求将被彻底拒绝 (403)</span>';
+          rBadge.innerHTML = '<span class="badge" style="background:#451a03; color:#fbbf24;">✕ 仅本机模式</span>';
+          rStatusText.innerHTML = '<span style="color:var(--muted);">✕ 外部请求彻底阻断 (403 严格保护)</span>';
           rDetails.style.display = 'none';
         }
 
@@ -447,24 +608,6 @@ export class WebConsole {
       }
     }
 
-    function toggleRemoteAccess() {
-      adminPost('/admin/remote-access', { enabled: !globalRemoteAccess.enabled });
-    }
-
-    function copyLanSecret() {
-      if (globalRemoteAccess.secret) {
-        navigator.clipboard.writeText(globalRemoteAccess.secret);
-        alert('外机连接密钥已成功复制到剪贴板！');
-      }
-    }
-
-    function copyLanShareUrl() {
-      const primaryIp = (globalRemoteAccess.lanIps && globalRemoteAccess.lanIps[0]) || window.location.hostname;
-      const shareUrl = 'http://' + primaryIp + ':' + PORT + '/ui?admin_secret=' + encodeURIComponent(globalRemoteAccess.secret || '');
-      navigator.clipboard.writeText(shareUrl);
-      alert('外机免密直连分享链接已复制！可直接发送给手机、平板或局域网其他电脑打开。');
-    }
-
     function addPolicyRule() {
       const ruleId = document.getElementById('polId').value.trim();
       const targetTool = document.getElementById('polTarget').value.trim() || '*';
@@ -489,7 +632,7 @@ export class WebConsole {
       document.getElementById('secVal').value = '';
     }
 
-    // Initial fetch + Auto-refresh every 2.5s for live updates
+    // Initial fetch + Auto-refresh every 2.5s for live status updates
     refreshState();
     setInterval(refreshState, 2500);
   </script>

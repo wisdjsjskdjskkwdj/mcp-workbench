@@ -88,5 +88,5 @@
     }
   },
   "webUiEnabled": true,
-  "remoteAccessEnabled": false
+  "remoteAccessEnabled": true
 }

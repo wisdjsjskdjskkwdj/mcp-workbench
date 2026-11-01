@@ -9,7 +9,7 @@ import type { ContextProfileRouter } from "./profile_router.js";
  * Built-in Zero-Dependency Web Control & Human Approval Workbench (`WebConsole`).
  * Supports:
  * - Host password-free Same-Origin direct access
- * - Remote / LAN device boundary control with persistent memory & admin token protection
+ * - Remote / LAN device boundary control with toggle slider switch, real-time feedback toast & persistent memory
  */
 export declare class WebConsole {
     private readonly registry;
