@@ -87,5 +87,6 @@
       "autoRestart": true
     }
   },
-  "webUiEnabled": true
+  "webUiEnabled": true,
+  "remoteAccessEnabled": false
 }

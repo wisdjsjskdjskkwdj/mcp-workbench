@@ -29,6 +29,8 @@ export interface ProfileConfig {
 export interface WorkbenchDesiredConfig {
     version: string;
     webUiEnabled?: boolean;
+    remoteAccessEnabled?: boolean;
+    remoteAccessSecret?: string;
     activeProfile: string;
     profiles: Record<string, ProfileConfig>;
     servers: Record<string, DesiredServerConfig>;

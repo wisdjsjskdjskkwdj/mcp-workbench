@@ -31,7 +31,7 @@ export class WorkbenchDaemon {
     configPath;
     lockPath;
     port;
-    host = "127.0.0.1";
+    host = "0.0.0.0";
     token;
     adminSecret;
     registry;
@@ -182,7 +182,7 @@ export class WorkbenchDaemon {
         }
         const lockInfo = {
             pid: process.pid,
-            host: this.host,
+            host: "127.0.0.1",
             port: this.port,
             token: this.token,
             adminSecret: this.adminSecret,
@@ -220,27 +220,38 @@ export class WorkbenchDaemon {
             return false;
         return crypto.timingSafeEqual(bufA, bufB);
     }
+    isLoopbackAddress(ip) {
+        if (!ip)
+            return false;
+        const clean = ip.replace(/^::ffff:/, "").toLowerCase();
+        return clean === "127.0.0.1" || clean === "::1" || clean === "localhost";
+    }
     isAuthorizedAdmin(req) {
+        const isLoopback = this.isLoopbackAddress(req.socket.remoteAddress);
         const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
-        if (this.safeCompare(providedSecret, this.adminSecret)) {
+        const effectiveSecret = this.registry.getRemoteAccessSecret() || this.adminSecret;
+        // 1. Direct Secret Match (valid for external devices, local CLI, and test scripts)
+        if (this.safeCompare(providedSecret, effectiveSecret) ||
+            this.safeCompare(providedSecret, this.adminSecret)) {
             return true;
         }
-        // Browser Same-Origin Verification (CSRF protection without annoying random tokens):
-        // 1. Direct browser fetch from /ui will send 'sec-fetch-site: same-origin'
-        // 2. Origin/Referer header must match our local host and port
-        const secFetchSite = String(req.headers["sec-fetch-site"] ?? "").toLowerCase();
-        const origin = String(req.headers["origin"] ?? "").toLowerCase();
-        const referer = String(req.headers["referer"] ?? "").toLowerCase();
-        const expectedLocalOrigins = [
-            `http://127.0.0.1:${this.port}`,
-            `http://localhost:${this.port}`,
-        ];
-        const isLocalOrigin = expectedLocalOrigins.some((exp) => origin === exp || referer.startsWith(exp));
-        if (secFetchSite === "same-origin" && (isLocalOrigin || !origin)) {
-            return true;
-        }
-        if (isLocalOrigin && (secFetchSite === "same-origin" || secFetchSite === "none" || !secFetchSite)) {
-            return true;
+        // 2. Loopback Host Same-Origin Verification (ONLY granted to 127.0.0.1 / localhost)
+        // External LAN devices CANNOT bypass with same-origin; they MUST provide the secret!
+        if (isLoopback) {
+            const secFetchSite = String(req.headers["sec-fetch-site"] ?? "").toLowerCase();
+            const origin = String(req.headers["origin"] ?? "").toLowerCase();
+            const referer = String(req.headers["referer"] ?? "").toLowerCase();
+            const expectedLocalOrigins = [
+                `http://127.0.0.1:${this.port}`,
+                `http://localhost:${this.port}`,
+            ];
+            const isLocalOrigin = expectedLocalOrigins.some((exp) => origin === exp || referer.startsWith(exp));
+            if (secFetchSite === "same-origin" && (isLocalOrigin || !origin)) {
+                return true;
+            }
+            if (isLocalOrigin && (secFetchSite === "same-origin" || secFetchSite === "none" || !secFetchSite)) {
+                return true;
+            }
         }
         return false;
     }
@@ -293,6 +304,16 @@ export class WorkbenchDaemon {
         }
         this.server = http.createServer(async (req, res) => {
             const url = new URL(req.url ?? "/", `http://${this.host}:${this.port}`);
+            // 0. Global LAN / Remote Access Boundary Fence (External IP 403 when remoteAccessEnabled is false)
+            const isLoopback = this.isLoopbackAddress(req.socket.remoteAddress);
+            if (!isLoopback && !this.registry.isRemoteAccessEnabled()) {
+                res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+                res.end(JSON.stringify({
+                    error: "REMOTE_ACCESS_DISABLED",
+                    message: "Remote / LAN access is disabled on this MCP Workbench host. Enable it in the Web Console under Remote Access Settings.",
+                }));
+                return;
+            }
             // 1. Public Health Check
             if (req.method === "GET" && url.pathname === "/health") {
                 res.writeHead(200, { "Content-Type": "application/json" });
@@ -340,6 +361,30 @@ export class WorkbenchDaemon {
                 const enabled = this.registry.setWebUiEnabled(Boolean(parsed.enabled));
                 res.writeHead(200, { "Content-Type": "application/json" });
                 res.end(JSON.stringify({ status: "ok", webUiEnabled: enabled }));
+                return;
+            }
+            if (req.method === "POST" && url.pathname === "/admin/remote-access") {
+                if (!this.isAuthorizedAdmin(req)) {
+                    res.writeHead(403, { "Content-Type": "application/json" });
+                    res.end(JSON.stringify({ error: "Unauthorized: Invalid Admin Secret or unauthorized origin" }));
+                    return;
+                }
+                let body = "";
+                for await (const chunk of req)
+                    body += chunk;
+                const parsed = JSON.parse(body);
+                if (typeof parsed.enabled === "boolean") {
+                    this.registry.setRemoteAccessEnabled(parsed.enabled);
+                }
+                if (typeof parsed.secret === "string" && parsed.secret.trim()) {
+                    this.registry.setRemoteAccessSecret(parsed.secret.trim());
+                }
+                res.writeHead(200, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({
+                    status: "ok",
+                    remoteAccessEnabled: this.registry.isRemoteAccessEnabled(),
+                    remoteAccessSecret: this.registry.getRemoteAccessSecret() || this.adminSecret,
+                }));
                 return;
             }
             if (req.method === "GET" && url.pathname === "/admin/state") {

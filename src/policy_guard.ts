@@ -149,6 +149,10 @@ export class PolicyGuard {
     return Array.from(this.pendingApprovals.values());
   }
 
+  public getAdminSecret(): string {
+    return this.adminSecret;
+  }
+
   /**
    * Out-of-Band Human/GUI Approval: requires valid `adminSecret` so an unprivileged Agent
    * cannot call an MCP tool to self-approve its own destructive operations.

@@ -86,6 +86,22 @@ export class WorkbenchRegistry extends EventEmitter {
         this.saveDesiredConfigAtomically();
         return this.isWebUiEnabled();
     }
+    isRemoteAccessEnabled() {
+        return Boolean(this.desiredConfig.remoteAccessEnabled);
+    }
+    setRemoteAccessEnabled(enabled) {
+        this.desiredConfig.remoteAccessEnabled = enabled;
+        this.saveDesiredConfigAtomically();
+        return this.isRemoteAccessEnabled();
+    }
+    getRemoteAccessSecret() {
+        return this.desiredConfig.remoteAccessSecret;
+    }
+    setRemoteAccessSecret(secret) {
+        this.desiredConfig.remoteAccessSecret = secret.trim();
+        this.saveDesiredConfigAtomically();
+        return this.desiredConfig.remoteAccessSecret;
+    }
     getDesiredServers() {
         return Object.values(this.desiredConfig.servers);
     }

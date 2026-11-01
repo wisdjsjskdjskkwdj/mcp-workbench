@@ -5,8 +5,11 @@ import type { ClientAutoBinder } from "./client_binder.js";
 import type { SoftwareBridge } from "./software_bridge.js";
 import type { ContextProfileRouter } from "./profile_router.js";
 /**
- * Production Module D (v0.2.0 Full Interactive Edition):
+ * Production Module D (v0.3.0 Full Interactive Edition):
  * Built-in Zero-Dependency Web Control & Human Approval Workbench (`WebConsole`).
+ * Supports:
+ * - Host password-free Same-Origin direct access
+ * - Remote / LAN device boundary control with persistent memory & admin token protection
  */
 export declare class WebConsole {
     private readonly registry;
@@ -16,6 +19,7 @@ export declare class WebConsole {
     private readonly softwareBridge;
     private readonly profileRouter?;
     constructor(registry: WorkbenchRegistry, policyGuard: PolicyGuard, secretVault: SecretVault, clientBinder: ClientAutoBinder, softwareBridge: SoftwareBridge, profileRouter?: ContextProfileRouter);
+    getLanIps(): string[];
     getDashboardState(): Record<string, any>;
     renderHtmlConsole(port: number): string;
 }

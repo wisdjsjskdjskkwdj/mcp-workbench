@@ -25,6 +25,10 @@ export declare class WorkbenchRegistry extends EventEmitter {
     reloadDesiredConfigFromDisk(): boolean;
     isWebUiEnabled(): boolean;
     setWebUiEnabled(enabled: boolean): boolean;
+    isRemoteAccessEnabled(): boolean;
+    setRemoteAccessEnabled(enabled: boolean): boolean;
+    getRemoteAccessSecret(): string | undefined;
+    setRemoteAccessSecret(secret: string): string;
     getDesiredServers(): DesiredServerConfig[];
     getDesiredServer(serverId: string): DesiredServerConfig | undefined;
     upsertDesiredServer(config: DesiredServerConfig): void;

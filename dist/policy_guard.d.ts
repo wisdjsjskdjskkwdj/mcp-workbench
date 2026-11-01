@@ -58,6 +58,7 @@ export declare class PolicyGuard {
     deletePolicyRule(ruleId: string): boolean;
     listPolicyRules(): PolicyRule[];
     listPendingApprovals(): PendingApprovalRecord[];
+    getAdminSecret(): string;
     /**
      * Out-of-Band Human/GUI Approval: requires valid `adminSecret` so an unprivileged Agent
      * cannot call an MCP tool to self-approve its own destructive operations.

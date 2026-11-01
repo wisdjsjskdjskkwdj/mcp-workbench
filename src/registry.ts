@@ -105,6 +105,26 @@ export class WorkbenchRegistry extends EventEmitter {
     return this.isWebUiEnabled();
   }
 
+  public isRemoteAccessEnabled(): boolean {
+    return Boolean(this.desiredConfig.remoteAccessEnabled);
+  }
+
+  public setRemoteAccessEnabled(enabled: boolean): boolean {
+    this.desiredConfig.remoteAccessEnabled = enabled;
+    this.saveDesiredConfigAtomically();
+    return this.isRemoteAccessEnabled();
+  }
+
+  public getRemoteAccessSecret(): string | undefined {
+    return this.desiredConfig.remoteAccessSecret;
+  }
+
+  public setRemoteAccessSecret(secret: string): string {
+    this.desiredConfig.remoteAccessSecret = secret.trim();
+    this.saveDesiredConfigAtomically();
+    return this.desiredConfig.remoteAccessSecret;
+  }
+
   public getDesiredServers(): DesiredServerConfig[] {
     return Object.values(this.desiredConfig.servers);
   }
