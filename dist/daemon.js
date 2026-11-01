@@ -228,7 +228,24 @@ export class WorkbenchDaemon {
     }
     isAuthorizedAdmin(req) {
         const isLoopback = this.isLoopbackAddress(req.socket.remoteAddress);
-        const providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
+        let providedSecret = String(req.headers["x-workbench-admin-secret"] ?? "");
+        // Check cookie for persistent browser authorization
+        if (!providedSecret && req.headers.cookie) {
+            const match = req.headers.cookie.match(/(?:^|;\s*)(?:wb_auth|wb_pwd)=([^;]+)/);
+            if (match) {
+                providedSecret = decodeURIComponent(match[1]);
+            }
+        }
+        // Check URL query parameter if present
+        if (!providedSecret && req.url) {
+            try {
+                const u = new URL(req.url, `http://${this.host}:${this.port}`);
+                const qp = u.searchParams.get("admin_secret") || u.searchParams.get("pwd");
+                if (qp)
+                    providedSecret = qp;
+            }
+            catch { }
+        }
         const effectiveSecret = this.registry.getRemoteAccessSecret() || this.adminSecret;
         // 1. Direct Secret Match (valid for external devices, local CLI, and test scripts)
         if (this.safeCompare(providedSecret, effectiveSecret) ||
@@ -307,6 +324,12 @@ export class WorkbenchDaemon {
             // 0. Global LAN / Remote Access Boundary Fence (External IP 403 when remoteAccessEnabled is false)
             const isLoopback = this.isLoopbackAddress(req.socket.remoteAddress);
             if (!isLoopback && !this.registry.isRemoteAccessEnabled()) {
+                const acceptHeader = String(req.headers.accept ?? "");
+                if (url.pathname === "/ui" || acceptHeader.includes("text/html")) {
+                    res.writeHead(403, { "Content-Type": "text/html; charset=utf-8" });
+                    res.end(this.webConsole.renderForbiddenHtml());
+                    return;
+                }
                 res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
                 res.end(JSON.stringify({
                     error: "REMOTE_ACCESS_DISABLED",

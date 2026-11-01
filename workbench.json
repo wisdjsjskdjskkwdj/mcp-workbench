@@ -88,5 +88,6 @@
     }
   },
   "webUiEnabled": true,
-  "remoteAccessEnabled": true
+  "remoteAccessEnabled": true,
+  "remoteAccessSecret": "888888"
 }

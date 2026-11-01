@@ -5,11 +5,16 @@ import type { ClientAutoBinder } from "./client_binder.js";
 import type { SoftwareBridge } from "./software_bridge.js";
 import type { ContextProfileRouter } from "./profile_router.js";
 /**
- * Production Module D (v0.3.0 Full Interactive Edition):
+ * Production Module D (v0.3.0 Minimalist Edition):
  * Built-in Zero-Dependency Web Control & Human Approval Workbench (`WebConsole`).
- * Supports:
+ *
+ * Design Guidelines:
+ * - Minimalist Black & White palette (--bg: #000000, --card: #111111, --border: #222222, text: #ffffff / #888888)
+ * - Strict Status Indicator Lights: Green (#22c55e) for Normal/Active/Running, Red (#ef4444) for Stopped/Blocked/Alert
+ * - Zero developer jargon for external devices: Clean, friendly "身份验证 / 请输入访问密码"
+ * - Clear, customizable access password ("外机访问密码") displayed on host with one-click edit and persistent memory
  * - Host password-free Same-Origin direct access
- * - Remote / LAN device boundary control with toggle slider switch, real-time feedback toast & persistent memory
+ * - Mobile responsive layout with table horizontal scroll
  */
 export declare class WebConsole {
     private readonly registry;
@@ -21,5 +26,10 @@ export declare class WebConsole {
     constructor(registry: WorkbenchRegistry, policyGuard: PolicyGuard, secretVault: SecretVault, clientBinder: ClientAutoBinder, softwareBridge: SoftwareBridge, profileRouter?: ContextProfileRouter);
     getLanIps(): string[];
     getDashboardState(): Record<string, any>;
+    /**
+     * Minimalist Black & White 403 Forbidden page returned to external devices
+     * when LAN remote access switch is turned OFF on the host.
+     */
+    renderForbiddenHtml(): string;
     renderHtmlConsole(port: number): string;
 }

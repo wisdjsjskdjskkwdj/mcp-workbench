@@ -95,6 +95,10 @@ export class WorkbenchRegistry extends EventEmitter {
         return this.isRemoteAccessEnabled();
     }
     getRemoteAccessSecret() {
+        if (!this.desiredConfig.remoteAccessSecret) {
+            this.desiredConfig.remoteAccessSecret = "888888";
+            this.saveDesiredConfigAtomically();
+        }
         return this.desiredConfig.remoteAccessSecret;
     }
     setRemoteAccessSecret(secret) {
