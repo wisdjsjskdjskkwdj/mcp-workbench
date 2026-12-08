@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import crypto from "node:crypto";
 import { execSync } from "node:child_process";
 import { assertSafeIdentifier } from "./types.js";
 /**
@@ -25,17 +26,167 @@ export class ClientAutoBinder {
     rootDir;
     shimScriptPath;
     bindingsStoragePath;
+    customAdaptersStoragePath;
+    ignoredConfigsStoragePath;
     adapters = new Map();
     bindings = new Map();
+    ignoredConfigPaths = new Set();
     activeSessionsByPpid = new Map();
+    cachedProcesses = null;
     constructor(registry, rootDir, aggregator) {
         this.registry = registry;
         this.rootDir = path.resolve(rootDir);
         this.aggregator = aggregator;
         this.shimScriptPath = path.join(this.rootDir, "dist", "stdio_shim.js");
         this.bindingsStoragePath = path.join(this.rootDir, ".workbench-clients.json");
+        this.customAdaptersStoragePath = path.join(this.rootDir, ".workbench-custom-adapters.json");
+        this.ignoredConfigsStoragePath = path.join(this.rootDir, ".workbench-ignored-clients.json");
         this.registerBuiltinAdapters();
+        this.loadPersistedCustomAdapters();
+        this.loadIgnoredConfigPaths();
         this.loadPersistedBindings();
+    }
+    loadPersistedCustomAdapters() {
+        if (!fs.existsSync(this.customAdaptersStoragePath))
+            return;
+        try {
+            const saved = JSON.parse(fs.readFileSync(this.customAdaptersStoragePath, "utf-8"));
+            for (const recipe of saved) {
+                if (recipe && recipe.clientId) {
+                    recipe.isCustom = true;
+                    this.adapters.set(recipe.clientId, recipe);
+                }
+            }
+        }
+        catch {
+            // ignore
+        }
+    }
+    savePersistedCustomAdapters() {
+        try {
+            const customList = [];
+            for (const a of this.adapters.values()) {
+                if (a.isCustom) {
+                    customList.push(a);
+                }
+            }
+            const tmp = `${this.customAdaptersStoragePath}.tmp.${process.pid}`;
+            fs.writeFileSync(tmp, JSON.stringify(customList, null, 2), "utf-8");
+            fs.renameSync(tmp, this.customAdaptersStoragePath);
+        }
+        catch {
+            // ignore
+        }
+    }
+    loadIgnoredConfigPaths() {
+        if (!fs.existsSync(this.ignoredConfigsStoragePath))
+            return;
+        try {
+            const saved = JSON.parse(fs.readFileSync(this.ignoredConfigsStoragePath, "utf-8"));
+            if (Array.isArray(saved)) {
+                for (const p of saved) {
+                    if (typeof p === "string" && p.trim()) {
+                        this.ignoredConfigPaths.add(path.resolve(p).toLowerCase());
+                    }
+                }
+            }
+        }
+        catch {
+            // ignore
+        }
+    }
+    saveIgnoredConfigPaths() {
+        try {
+            const tmp = `${this.ignoredConfigsStoragePath}.tmp.${process.pid}`;
+            fs.writeFileSync(tmp, JSON.stringify(Array.from(this.ignoredConfigPaths), null, 2), "utf-8");
+            fs.renameSync(tmp, this.ignoredConfigsStoragePath);
+        }
+        catch {
+            // ignore
+        }
+    }
+    getIgnoredConfigCount() {
+        return this.ignoredConfigPaths.size;
+    }
+    restoreIgnoredClients() {
+        const count = this.ignoredConfigPaths.size;
+        if (count > 0) {
+            this.ignoredConfigPaths.clear();
+            this.saveIgnoredConfigPaths();
+            this.scanClients();
+        }
+        return count;
+    }
+    addCustomClient(name, configPath) {
+        let displayName = (name || "").trim();
+        if (!displayName) {
+            displayName = crypto.randomBytes(4).toString("hex");
+        }
+        const cleanId = `custom_${displayName.toLowerCase().replace(/[^a-z0-9_-]/g, "_").replace(/^_+|_+$/g, "") || crypto.randomBytes(4).toString("hex")}`;
+        let resolvedPath = (configPath || "").trim();
+        if (resolvedPath) {
+            resolvedPath = path.resolve(resolvedPath);
+            if (fs.existsSync(resolvedPath) && fs.statSync(resolvedPath).isDirectory()) {
+                resolvedPath = path.join(resolvedPath, "mcp.json");
+            }
+            this.ignoredConfigPaths.delete(resolvedPath.toLowerCase());
+            this.saveIgnoredConfigPaths();
+        }
+        else {
+            resolvedPath = null;
+        }
+        const adapter = {
+            clientId: cleanId,
+            displayName,
+            processKeywords: [cleanId, displayName],
+            defaultConfigCandidates: resolvedPath ? [resolvedPath] : [],
+            defaultInstallDirs: resolvedPath ? [path.dirname(resolvedPath)] : [],
+            configFormat: resolvedPath && resolvedPath.toLowerCase().endsWith(".toml") ? "toml_mcp_servers" : "json_mcpServers",
+            reloadBehavior: "hot_watch",
+            portableConfigRelPath: resolvedPath ? path.basename(resolvedPath) : "mcp.json",
+            isCustom: true,
+        };
+        this.adapters.set(cleanId, adapter);
+        this.savePersistedCustomAdapters();
+        this.scanClients();
+        return this.bindings.get(cleanId);
+    }
+    removeCustomClient(clientId) {
+        const adapter = this.adapters.get(clientId);
+        const binding = this.bindings.get(clientId);
+        const isRemovable = Boolean(adapter?.isCustom) ||
+            clientId.startsWith("custom_") ||
+            clientId.startsWith("custom-") ||
+            binding?.discoveryLayer === "L0_SCHEMA_FINGERPRINT";
+        if (!isRemovable)
+            return false;
+        try {
+            this.unbindClient(clientId);
+        }
+        catch { }
+        if (!adapter?.isCustom && binding?.configPath) {
+            this.ignoredConfigPaths.add(path.resolve(binding.configPath).toLowerCase());
+            this.saveIgnoredConfigPaths();
+        }
+        this.adapters.delete(clientId);
+        this.bindings.delete(clientId);
+        this.savePersistedCustomAdapters();
+        this.savePersistedBindings();
+        return true;
+    }
+    /**
+     * Resets a built-in client's manual path / binding record and re-runs discovery.
+     */
+    resetClientBinding(clientId) {
+        assertSafeIdentifier(clientId, "clientId");
+        try {
+            this.unbindClient(clientId);
+        }
+        catch { }
+        this.bindings.delete(clientId);
+        this.savePersistedBindings();
+        this.scanClients();
+        return this.bindings.get(clientId) ?? null;
     }
     loadPersistedBindings() {
         if (!fs.existsSync(this.bindingsStoragePath))
@@ -127,10 +278,11 @@ export class ClientAutoBinder {
         }
         const escapedShim = this.shimScriptPath.replace(/\\/g, "/");
         const escapedRoot = this.rootDir.replace(/\\/g, "/");
+        const nodeBin = (process.execPath || "node").replace(/\\/g, "/");
         const workbenchTomlBlock = [
             "",
             "[mcp_servers.mcp_workbench]",
-            `command = "node"`,
+            `command = "${nodeBin}"`,
             `args = ["${escapedShim}"]`,
             `env = { MCP_WORKBENCH_ROOT = "${escapedRoot}" }`,
             "",
@@ -171,8 +323,8 @@ export class ClientAutoBinder {
                 displayName: "Google Antigravity",
                 processKeywords: ["Antigravity.exe", "antigravity", "agy.exe", "agy"],
                 defaultConfigCandidates: [
-                    path.join(home, ".gemini", "antigravity", "mcp_config.json"),
                     path.join(home, ".gemini", "config", "mcp_config.json"),
+                    path.join(home, ".gemini", "antigravity", "mcp_config.json"),
                 ],
                 defaultInstallDirs: [
                     path.join(localAppData, "Programs", "antigravity"),
@@ -306,7 +458,10 @@ export class ClientAutoBinder {
     registerCustomAdapter(recipe) {
         this.adapters.set(recipe.clientId, recipe);
     }
-    inspectRunningProcesses() {
+    inspectRunningProcesses(forceRefresh = false) {
+        if (!forceRefresh && this.cachedProcesses && Date.now() - this.cachedProcesses.fetchedAt < 2500) {
+            return this.cachedProcesses.list;
+        }
         const results = [];
         if (process.platform === "win32") {
             try {
@@ -331,9 +486,11 @@ export class ClientAutoBinder {
                         cwd: null,
                     });
                 }
+                this.cachedProcesses = { fetchedAt: Date.now(), list: results };
                 return results;
             }
             catch {
+                this.cachedProcesses = { fetchedAt: Date.now(), list: results };
                 return results;
             }
         }
@@ -359,7 +516,95 @@ export class ClientAutoBinder {
         catch {
             // ignore
         }
+        this.cachedProcesses = { fetchedAt: Date.now(), list: results };
         return results;
+    }
+    /**
+     * Inspects an actual config file on disk to determine whether `mcp-workbench` is mounted
+     * and what other MCP servers are defined in it.
+     */
+    inspectConfigFileOnDisk(configPath, configFormat) {
+        if (!configPath || !fs.existsSync(configPath)) {
+            return { exists: false, hasWorkbench: false, otherServers: [] };
+        }
+        try {
+            const raw = fs.readFileSync(configPath, "utf-8");
+            if (configFormat === "toml_mcp_servers") {
+                const hasWorkbench = /^\[mcp_servers\.mcp_workbench\]\s*$/m.test(raw);
+                const otherServers = [];
+                for (const line of raw.split(/\r?\n/)) {
+                    const m = line.trim().match(/^\[mcp_servers\.([a-zA-Z0-9_-]+)\]$/);
+                    if (m && m[1] !== "mcp_workbench") {
+                        otherServers.push(m[1]);
+                    }
+                }
+                return { exists: true, hasWorkbench, otherServers };
+            }
+            const parsed = parseLooseJson(raw);
+            const srvMap = parsed?.mcpServers || parsed?.mcp_servers;
+            if (srvMap && typeof srvMap === "object" && !Array.isArray(srvMap)) {
+                const keys = Object.keys(srvMap);
+                return {
+                    exists: true,
+                    hasWorkbench: keys.includes("mcp-workbench"),
+                    otherServers: keys.filter((k) => k !== "mcp-workbench"),
+                };
+            }
+            return { exists: true, hasWorkbench: false, otherServers: [] };
+        }
+        catch {
+            return { exists: true, hasWorkbench: false, otherServers: [] };
+        }
+    }
+    /**
+     * Surgically removes `mcp-workbench` from a JSON or TOML config file without overwriting other user settings.
+     */
+    removeWorkbenchFromConfigFile(configPath, configFormat) {
+        if (!fs.existsSync(configPath))
+            return false;
+        try {
+            const raw = fs.readFileSync(configPath, "utf-8");
+            if (configFormat === "toml_mcp_servers") {
+                const lines = raw.split(/\r?\n/);
+                const kept = [];
+                let skipSection = false;
+                for (const line of lines) {
+                    const secMatch = line.trim().match(/^\[([^\]]+)\]$/);
+                    if (secMatch) {
+                        skipSection = secMatch[1].trim() === "mcp_servers.mcp_workbench";
+                        if (skipSection)
+                            continue;
+                    }
+                    if (skipSection)
+                        continue;
+                    kept.push(line);
+                }
+                const updated = kept.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+                const tmp = `${configPath}.tmp.${process.pid}`;
+                fs.writeFileSync(tmp, updated, "utf-8");
+                fs.renameSync(tmp, configPath);
+                return true;
+            }
+            const parsed = parseLooseJson(raw);
+            let changed = false;
+            if (parsed?.mcpServers && typeof parsed.mcpServers === "object" && "mcp-workbench" in parsed.mcpServers) {
+                delete parsed.mcpServers["mcp-workbench"];
+                changed = true;
+            }
+            if (parsed?.mcp_servers && typeof parsed.mcp_servers === "object" && "mcp-workbench" in parsed.mcp_servers) {
+                delete parsed.mcp_servers["mcp-workbench"];
+                changed = true;
+            }
+            if (changed) {
+                const tmp = `${configPath}.tmp.${process.pid}`;
+                fs.writeFileSync(tmp, JSON.stringify(parsed, null, 2), "utf-8");
+                fs.renameSync(tmp, configPath);
+            }
+            return changed;
+        }
+        catch {
+            return false;
+        }
     }
     resolveConfigFromProcess(adapter, proc) {
         const directConfigMatch = proc.args.match(/--(?:mcp-config|config)=["']?([^"'\s]+)["']?/);
@@ -395,58 +640,104 @@ export class ClientAutoBinder {
         }
         return null;
     }
+    matchRunningProcessForAdapter(adapter, runningProcs) {
+        let detectedPid = null;
+        let foundInstallPath = null;
+        let foundConfigPath = null;
+        let matchedProc = null;
+        for (const proc of runningProcs) {
+            const isMatched = adapter.processKeywords.some((kw) => {
+                const lowerKw = kw.toLowerCase();
+                const lowerCmd = proc.command.toLowerCase();
+                if (lowerCmd === lowerKw || (lowerCmd.endsWith(".exe") && lowerCmd.slice(0, -4) === lowerKw)) {
+                    return true;
+                }
+                if (lowerCmd.startsWith("node") || lowerCmd.startsWith("python") || lowerCmd === "cmd.exe" || lowerCmd === "powershell.exe") {
+                    const scriptTokenMatch = proc.args.match(/(?:^|\s)(?:["']?)([^"'\s]+?\.(?:js|mjs|ts|py|ps1|sh|cmd|bat))(?:["']?)(?:\s|$)/i);
+                    if (scriptTokenMatch) {
+                        const scriptName = path.basename(scriptTokenMatch[1]).toLowerCase();
+                        if (scriptName.includes(lowerKw)) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            });
+            if (isMatched) {
+                const isDirectExe = adapter.processKeywords.some((kw) => proc.command.toLowerCase() === kw.toLowerCase());
+                if (!detectedPid || isDirectExe) {
+                    detectedPid = proc.pid;
+                    matchedProc = proc;
+                    foundInstallPath = proc.executablePath ? path.dirname(proc.executablePath) : proc.cwd;
+                    const derived = this.resolveConfigFromProcess(adapter, proc);
+                    if (derived && derived.configPath && fs.existsSync(derived.configPath)) {
+                        foundInstallPath = derived.installPath;
+                        foundConfigPath = derived.configPath;
+                    }
+                }
+            }
+        }
+        return { detectedPid, foundInstallPath, foundConfigPath, matchedProc };
+    }
+    isRemovableClient(clientId, discoveryLayer, isCustom) {
+        return (Boolean(isCustom) ||
+            clientId.startsWith("custom_") ||
+            clientId.startsWith("custom-") ||
+            discoveryLayer === "L0_SCHEMA_FINGERPRINT");
+    }
     /**
-     * Executes the 4-Layer Pre-Bind Discovery Funnel (L1 Standard -> L2 Pre-provision -> L3 Runtime Process -> L4 Manual).
+     * Executes the 4-Layer Pre-Bind Discovery Funnel (L1 Standard -> L2 Pre-provision -> L3 Runtime Process -> L4 Manual),
+     * while verifying live on-disk mounting state so manual edits or drift are always reflected accurately.
      */
     scanClients() {
         const runningProcs = this.inspectRunningProcesses();
         const results = [];
+        let bindingsDirty = false;
         for (const adapter of this.adapters.values()) {
             const existing = this.bindings.get(adapter.clientId);
-            if (existing && existing.status === "bound") {
-                results.push(existing);
-                continue;
-            }
-            let foundConfigPath = null;
-            let foundInstallPath = null;
-            let layer = "NONE";
-            let detectedPid = null;
-            // Check if process is currently running (used for both L3 discovery and write-back safety check)
-            for (const proc of runningProcs) {
-                const hay = `${proc.command} ${proc.args}`;
-                const isMatched = adapter.processKeywords.some((kw) => {
-                    const lowerKw = kw.toLowerCase();
-                    const lowerCmd = proc.command.toLowerCase();
-                    if (lowerCmd === lowerKw || (lowerCmd.endsWith(".exe") && lowerCmd.slice(0, -4) === lowerKw)) {
-                        return true;
-                    }
-                    // If running via node/python/cmd/powershell: check script target
-                    if (lowerCmd.startsWith("node") || lowerCmd.startsWith("python") || lowerCmd === "cmd.exe" || lowerCmd === "powershell.exe") {
-                        const scriptTokenMatch = proc.args.match(/(?:^|\s)(?:["']?)([^"'\s]+?\.(?:js|mjs|ts|py|ps1|sh|cmd|bat))(?:["']?)(?:\s|$)/i);
-                        if (scriptTokenMatch) {
-                            const scriptName = path.basename(scriptTokenMatch[1]).toLowerCase();
-                            if (scriptName.includes(lowerKw)) {
-                                return true;
-                            }
-                        }
-                    }
-                    return false;
-                });
-                if (isMatched) {
-                    const isDirectExe = adapter.processKeywords.some((kw) => proc.command.toLowerCase() === kw.toLowerCase());
-                    if (!detectedPid || isDirectExe) {
-                        detectedPid = proc.pid;
-                        foundInstallPath = proc.executablePath ? path.dirname(proc.executablePath) : proc.cwd;
-                        const derived = this.resolveConfigFromProcess(adapter, proc);
-                        if (derived && derived.configPath) {
-                            if (fs.existsSync(derived.configPath)) {
-                                foundInstallPath = derived.installPath;
-                                foundConfigPath = derived.configPath;
-                                layer = "L3_RUNTIME_PROCESS";
-                            }
-                        }
+            const procInfo = this.matchRunningProcessForAdapter(adapter, runningProcs);
+            if (existing && existing.status === "bound" && existing.configPath) {
+                if (existing.discoveryLayer !== "L4_MANUAL_PATH" &&
+                    adapter.defaultConfigCandidates.length > 0 &&
+                    existing.configPath !== adapter.defaultConfigCandidates[0] &&
+                    fs.existsSync(adapter.defaultConfigCandidates[0])) {
+                    const primaryDisk = this.inspectConfigFileOnDisk(adapter.defaultConfigCandidates[0], adapter.configFormat);
+                    const legacyDisk = this.inspectConfigFileOnDisk(existing.configPath, adapter.configFormat);
+                    if (primaryDisk.hasWorkbench || !legacyDisk.hasWorkbench) {
+                        existing.configPath = adapter.defaultConfigCandidates[0];
+                        existing.backupPath = `${existing.configPath}.workbench.bak`;
+                        existing.discoveryLayer = procInfo.detectedPid !== null ? "L3_RUNTIME_PROCESS" : "L1_STANDARD_PATH";
+                        bindingsDirty = true;
                     }
                 }
+                const disk = this.inspectConfigFileOnDisk(existing.configPath, adapter.configFormat);
+                if (disk.exists && disk.hasWorkbench) {
+                    existing.detectedPid = procInfo.detectedPid;
+                    existing.isCustom = adapter.isCustom || false;
+                    existing.removable = this.isRemovableClient(adapter.clientId, existing.discoveryLayer, adapter.isCustom);
+                    if (disk.otherServers.length > 0) {
+                        existing.importedServers = Array.from(new Set([...existing.importedServers, ...disk.otherServers]));
+                        if (!existing.bindMode)
+                            existing.bindMode = "side_by_side";
+                    }
+                    else if (!existing.bindMode) {
+                        existing.bindMode = "exclusive";
+                    }
+                    results.push(existing);
+                    continue;
+                }
+                // Drift detected: `mcp-workbench` was removed externally from disk; fall through to re-evaluate
+                bindingsDirty = true;
+            }
+            let foundConfigPath = procInfo.foundConfigPath;
+            let foundInstallPath = procInfo.foundInstallPath;
+            let layer = foundConfigPath ? "L3_RUNTIME_PROCESS" : "NONE";
+            const detectedPid = procInfo.detectedPid;
+            // Preserve user-specified manual path if it still exists on disk
+            if (!foundConfigPath && existing?.discoveryLayer === "L4_MANUAL_PATH" && existing.configPath && fs.existsSync(existing.configPath)) {
+                foundConfigPath = existing.configPath;
+                foundInstallPath = existing.installPath;
+                layer = "L4_MANUAL_PATH";
             }
             // Layer 1: Standard Config File Paths (if L3 didn't override with a custom flag)
             if (!foundConfigPath) {
@@ -463,7 +754,7 @@ export class ClientAutoBinder {
                 for (const installDir of adapter.defaultInstallDirs) {
                     if (fs.existsSync(installDir)) {
                         foundInstallPath = installDir;
-                        foundConfigPath = adapter.defaultConfigCandidates[0];
+                        foundConfigPath = adapter.defaultConfigCandidates[0] ?? null;
                         layer = detectedPid !== null ? "L3_RUNTIME_PROCESS" : "L2_INSTALL_PREPROVISION";
                         break;
                     }
@@ -473,37 +764,40 @@ export class ClientAutoBinder {
                     layer = "L3_RUNTIME_PROCESS";
                 }
             }
-            let importedServers = [];
-            if (foundConfigPath && fs.existsSync(foundConfigPath)) {
-                try {
-                    const raw = fs.readFileSync(foundConfigPath, "utf-8");
-                    const parsed = parseLooseJson(raw);
-                    const srvMap = parsed?.mcpServers || parsed?.mcp_servers;
-                    if (srvMap && typeof srvMap === "object") {
-                        importedServers = Object.keys(srvMap).filter((k) => k !== "mcp-workbench");
-                    }
-                }
-                catch {
-                    // ignore unreadable/corrupt files during scan
-                }
-            }
+            const disk = this.inspectConfigFileOnDisk(foundConfigPath, adapter.configFormat);
+            const isStaged = existing?.status === "staged_wait_exit" && existing.configPath === foundConfigPath && !disk.hasWorkbench;
+            const resolvedStatus = disk.hasWorkbench
+                ? "bound"
+                : isStaged
+                    ? "staged_wait_exit"
+                    : foundConfigPath
+                        ? "detected_unbound"
+                        : "needs_manual_path";
             const statusRecord = {
                 clientId: adapter.clientId,
                 displayName: adapter.displayName,
-                status: foundConfigPath ? "detected_unbound" : "needs_manual_path",
+                status: resolvedStatus,
                 discoveryLayer: layer,
                 detectedPid,
                 reloadBehavior: adapter.reloadBehavior,
                 installPath: foundInstallPath,
                 configPath: foundConfigPath,
                 backupPath: foundConfigPath ? `${foundConfigPath}.workbench.bak` : null,
-                importedServers,
-                warning: detectedPid && adapter.reloadBehavior === "exit_overwrite"
-                    ? `Process (PID=${detectedPid}) is currently running and may overwrite its config on exit. Close it before binding or pass force=true.`
-                    : null,
+                importedServers: disk.otherServers,
+                warning: resolvedStatus === "staged_wait_exit"
+                    ? existing?.warning ?? null
+                    : detectedPid && adapter.reloadBehavior === "exit_overwrite" && resolvedStatus !== "bound"
+                        ? `Process (PID=${detectedPid}) is currently running and may overwrite its config on exit. Close it before binding or pass force=true.`
+                        : null,
+                isCustom: adapter.isCustom || false,
+                removable: this.isRemovableClient(adapter.clientId, layer, adapter.isCustom),
+                bindMode: disk.hasWorkbench ? (disk.otherServers.length > 0 ? "side_by_side" : "exclusive") : undefined,
             };
             this.bindings.set(adapter.clientId, statusRecord);
             results.push(statusRecord);
+        }
+        if (bindingsDirty) {
+            this.savePersistedBindings();
         }
         // Layer 0: Generic MCP Schema Fingerprint Scanner (broad-spectrum discovery)
         const foundPaths = new Set();
@@ -544,7 +838,7 @@ export class ClientAutoBinder {
         };
         const checkCandidateFile = (filePath) => {
             const resolved = path.resolve(filePath).toLowerCase();
-            if (inspectedPaths.has(resolved))
+            if (inspectedPaths.has(resolved) || this.ignoredConfigPaths.has(resolved))
                 return;
             inspectedPaths.add(resolved);
             try {
@@ -575,11 +869,13 @@ export class ClientAutoBinder {
                             portableConfigRelPath: path.basename(filePath),
                         });
                     }
-                    const serverKeys = Object.keys(mcpServers).filter((s) => s !== "mcp-workbench");
+                    const allKeys = Object.keys(mcpServers);
+                    const hasWorkbench = allKeys.includes("mcp-workbench");
+                    const serverKeys = allKeys.filter((s) => s !== "mcp-workbench");
                     const record = {
                         clientId: idCandidate,
                         displayName: `Custom MCP (${path.basename(parentDir)}/${path.basename(filePath)})`,
-                        status: "detected_unbound",
+                        status: hasWorkbench ? "bound" : "detected_unbound",
                         discoveryLayer: "L0_SCHEMA_FINGERPRINT",
                         detectedPid: null,
                         reloadBehavior: "hot_watch",
@@ -588,6 +884,8 @@ export class ClientAutoBinder {
                         backupPath: `${filePath}.workbench.bak`,
                         importedServers: serverKeys,
                         warning: null,
+                        removable: true,
+                        bindMode: hasWorkbench ? (serverKeys.length > 0 ? "side_by_side" : "exclusive") : undefined,
                     };
                     this.bindings.set(idCandidate, record);
                     results.push(record);
@@ -794,6 +1092,7 @@ export class ClientAutoBinder {
                         command: String(srvDef.command),
                         args: Array.isArray(srvDef.args) ? srvDef.args.map(String) : [],
                         env: srvDef.env ?? {},
+                        ...(srvDef.cwd ? { cwd: String(srvDef.cwd) } : {}),
                         enabled: shouldAutoStart,
                         autoRestart: true,
                     };
@@ -802,7 +1101,7 @@ export class ClientAutoBinder {
                 importedServers.push(srvName);
             }
             const workbenchEntry = {
-                command: "node",
+                command: process.execPath || "node",
                 args: [this.shimScriptPath],
                 env: {
                     MCP_WORKBENCH_ROOT: this.rootDir,
@@ -831,6 +1130,8 @@ export class ClientAutoBinder {
                 // Non-fatal if an imported legacy server binary is missing; runtime state records the failure
             }
         }
+        this.ignoredConfigPaths.delete(path.resolve(targetConfigPath).toLowerCase());
+        this.saveIgnoredConfigPaths();
         const updatedStatus = {
             clientId: adapter.clientId,
             displayName: adapter.displayName,
@@ -845,12 +1146,15 @@ export class ClientAutoBinder {
             warning: current.detectedPid !== null
                 ? `Client is currently running (PID=${current.detectedPid}); reload MCP servers or restart client to apply.`
                 : null,
+            isCustom: adapter.isCustom || false,
+            removable: this.isRemovableClient(adapter.clientId, discoveryLayer, adapter.isCustom),
+            bindMode: modeStr === "side_by_side" ? "side_by_side" : "exclusive",
         };
         this.bindings.set(clientId, updatedStatus);
         this.savePersistedBindings();
         return updatedStatus;
     }
-    unbindClient(clientId) {
+    unbindClient(clientId, options = {}) {
         assertSafeIdentifier(clientId, "clientId");
         if (!this.bindings.has(clientId)) {
             this.scanClients();
@@ -858,11 +1162,22 @@ export class ClientAutoBinder {
         const bound = this.bindings.get(clientId);
         if (!bound || !bound.configPath)
             return false;
-        if (bound.backupPath && fs.existsSync(bound.backupPath)) {
+        const adapter = this.adapters.get(clientId);
+        const format = adapter?.configFormat ?? (bound.configPath.toLowerCase().endsWith(".toml") ? "toml_mcp_servers" : "json_mcpServers");
+        if (!options.removeFromConfigOnly && bound.backupPath && fs.existsSync(bound.backupPath)) {
             fs.copyFileSync(bound.backupPath, bound.configPath);
             fs.unlinkSync(bound.backupPath);
         }
+        // Always ensure `mcp-workbench` is absent from disk even when no `.workbench.bak` exists
+        const diskAfter = this.inspectConfigFileOnDisk(bound.configPath, format);
+        if (diskAfter.exists && diskAfter.hasWorkbench) {
+            this.removeWorkbenchFromConfigFile(bound.configPath, format);
+        }
+        const finalDisk = this.inspectConfigFileOnDisk(bound.configPath, format);
         bound.status = "detected_unbound";
+        bound.importedServers = finalDisk.otherServers;
+        bound.warning = null;
+        delete bound.bindMode;
         this.savePersistedBindings();
         return true;
     }

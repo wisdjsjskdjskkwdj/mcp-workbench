@@ -16,6 +16,7 @@ import { TelemetryMetrics } from "./telemetry_metrics.js";
 import { SecretVault } from "./secret_vault.js";
 import { CommandResolver } from "./command_resolver.js";
 import { WebConsole } from "./web_console.js";
+import { ServerImporter } from "./server_importer.js";
 /**
  * Single-Instance Core Daemon v0.0.5 (`mcp-workbenchd`).
  * Integrates all 5 core modules + ClientAutoBinder with out-of-band `/admin/approve`
@@ -47,11 +48,13 @@ export declare class WorkbenchDaemon {
     readonly telemetryMetrics: TelemetryMetrics;
     readonly commandResolver: CommandResolver;
     readonly webConsole: WebConsole;
+    readonly serverImporter: ServerImporter;
     readonly connectedClientPids: Set<number>;
     private server;
     private readonly sseClients;
     private readonly notificationLog;
     private lockCheckTimer;
+    private stoppingPromise;
     constructor(rootDir: string, port?: number);
     private verifyDaemonProcess;
     private acquireSingleInstanceLock;
@@ -59,6 +62,9 @@ export declare class WorkbenchDaemon {
     private isLoopbackAddress;
     private isAuthorizedAdmin;
     private readRequestBodyWithLimit;
+    private probeZombiePid;
+    private tryListen;
     start(): Promise<DaemonLockInfo>;
     stop(): Promise<void>;
+    private doStop;
 }

@@ -1,10 +1,10 @@
-import { VersionManager } from "./dist/version_manager.js";
-import { OpenApiConnector } from "./dist/openapi_connector.js";
-import { PolicyGuard } from "./dist/policy_guard.js";
-import { BuilderSandbox } from "./dist/builder_sandbox.js";
-import { ProcessPool } from "./dist/process_pool.js";
-import { WorkbenchRegistry } from "./dist/registry.js";
-import { assertSafeIdentifier } from "./dist/types.js";
+import { VersionManager } from "../dist/version_manager.js";
+import { OpenApiConnector } from "../dist/openapi_connector.js";
+import { PolicyGuard } from "../dist/policy_guard.js";
+import { BuilderSandbox } from "../dist/builder_sandbox.js";
+import { ProcessPool } from "../dist/process_pool.js";
+import { WorkbenchRegistry } from "../dist/registry.js";
+import { assertSafeIdentifier } from "../dist/types.js";
 import path from "node:path";
 import fs from "node:fs";
 

@@ -81,7 +81,10 @@ export class McpClient extends EventEmitter {
       if (pending) {
         this.pendingRequests.delete(msg.id);
         if (msg.error) {
-          pending.reject(new Error(msg.error.message || `JSON-RPC error ${msg.error.code}`));
+          const errMsg = typeof msg.error === "string"
+            ? msg.error
+            : (msg.error.message || `JSON-RPC error ${msg.error.code}`);
+          pending.reject(new Error(errMsg));
         } else {
           pending.resolve(msg.result);
         }

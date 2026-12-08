@@ -124,6 +124,7 @@ export class SoftwareBridge {
         if (session.heartbeatTimer) clearInterval(session.heartbeatTimer);
       }
     }, 25000);
+    session.heartbeatTimer.unref();
 
     res.on("error", () => {
       if (session.sseRes === res) {
@@ -159,6 +160,21 @@ export class SoftwareBridge {
       pid: null,
       lastError: "Host software plugin disconnected",
     });
+  }
+
+  public disposeAll(): void {
+    for (const [bridgeId, session] of Array.from(this.sessions.entries())) {
+      if (session.heartbeatTimer) {
+        clearInterval(session.heartbeatTimer);
+        session.heartbeatTimer = null;
+      }
+      if (session.sseRes) {
+        try { session.sseRes.end(); } catch {}
+        try { session.sseRes.destroy(); } catch {}
+      }
+      this.handlePluginDisconnect(bridgeId);
+    }
+    this.sessions.clear();
   }
 
   private readonly bridgeQueues = new Map<string, Promise<unknown>>();

@@ -40,7 +40,8 @@ export interface AuditLogEntry {
     | "approved_live_hold"
     | "rejected_by_admin"
     | "blocked_profile"
-    | "blocked_admin_rejected";
+    | "blocked_admin_rejected"
+    | "execution_error";
   reason: string;
   durationMs: number;
   argsPreview: string;
@@ -70,6 +71,10 @@ export class PolicyGuard {
     Array<{ resolve: (decision: string) => void }>
   >();
   private readonly auditLog: AuditLogEntry[] = [];
+  private readonly auditStoragePath: string;
+  private readonly retentionDays: number;
+  private nextAuditSeq = 1;
+  private auditSaveTimer?: NodeJS.Timeout;
   public secretVault?: SecretVault;
 
   constructor(
@@ -79,11 +84,94 @@ export class PolicyGuard {
   ) {
     this.adminSecret = adminSecret;
     this.secretVault = secretVault;
-    this.storagePath = path.join(
-      path.resolve(rootDir ?? process.cwd()),
-      ".workbench-policies.json"
-    );
+    const resolvedRoot = path.resolve(rootDir ?? process.cwd());
+    this.storagePath = path.join(resolvedRoot, ".workbench-policies.json");
+    this.auditStoragePath = path.join(resolvedRoot, ".workbench-audit-history.json");
+    this.retentionDays = Number(process.env.MCP_AUDIT_RETENTION_DAYS) || 7;
+
     this.loadFromDisk();
+    this.loadAuditFromDisk();
+
+    // Ensure flushing to disk on process shutdown
+    const flushHandler = () => {
+      this.flushAuditToDisk();
+    };
+    process.once("beforeExit", flushHandler);
+    process.once("SIGINT", flushHandler);
+    process.once("SIGTERM", flushHandler);
+  }
+
+  private loadAuditFromDisk(): void {
+    if (!fs.existsSync(this.auditStoragePath)) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.auditStoragePath, "utf-8")) as {
+        retentionDays?: number;
+        logs?: AuditLogEntry[];
+      };
+      const cutoffTime = Date.now() - this.retentionDays * 24 * 60 * 60 * 1000;
+      const validLogs = (raw.logs ?? []).filter((l) => {
+        const t = new Date(l.timestamp).getTime();
+        return !isNaN(t) && t >= cutoffTime;
+      });
+
+      for (const l of validLogs) {
+        const m = l.auditId && String(l.auditId).match(/^aud_(\d+)$/);
+        if (m) {
+          const num = Number(m[1]);
+          if (!isNaN(num) && num >= this.nextAuditSeq) {
+            this.nextAuditSeq = num + 1;
+          }
+        }
+      }
+
+      const maxLogs = Number(process.env.MCP_MAX_AUDIT_LOGS) || 5000;
+      const sliced = validLogs.slice(-maxLogs);
+      this.auditLog.push(...sliced);
+    } catch {
+      // ignore corrupt audit history file
+    }
+  }
+
+  public flushAuditToDisk(): void {
+    if (this.auditSaveTimer) {
+      clearTimeout(this.auditSaveTimer);
+      this.auditSaveTimer = undefined;
+    }
+    try {
+      const cutoffTime = Date.now() - this.retentionDays * 24 * 60 * 60 * 1000;
+      const validLogs = this.auditLog.filter((l) => {
+        const t = new Date(l.timestamp).getTime();
+        return !isNaN(t) && t >= cutoffTime;
+      });
+      const maxLogs = Number(process.env.MCP_MAX_AUDIT_LOGS) || 5000;
+      const sliced = validLogs.slice(-maxLogs);
+
+      const payload = {
+        version: "0.3.0",
+        savedAt: new Date().toISOString(),
+        retentionDays: this.retentionDays,
+        totalCount: sliced.length,
+        logs: sliced,
+      };
+
+      const tmpPath = `${this.auditStoragePath}.tmp.${process.pid}`;
+      fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf-8");
+      fs.renameSync(tmpPath, this.auditStoragePath);
+    } catch {
+      // ignore write errors during shutdown
+    }
+  }
+
+  private scheduleAuditSave(): void {
+    if (this.auditSaveTimer) return;
+    this.auditSaveTimer = setTimeout(() => {
+      this.auditSaveTimer = undefined;
+      this.flushAuditToDisk();
+    }, 800);
+  }
+
+  public getAuditRetentionDays(): number {
+    return this.retentionDays;
   }
 
   private loadFromDisk(): void {
@@ -223,7 +311,45 @@ export class PolicyGuard {
     return true;
   }
 
+  public clearPendingApprovals(providedAdminSecret?: string): number {
+    if (providedAdminSecret !== undefined && providedAdminSecret !== this.adminSecret) {
+      throw new Error(
+        "ADMIN_AUTH_FAILED: Clearing pending approvals requires the human/GUI Admin Secret."
+      );
+    }
+    let count = 0;
+    for (const [token, rec] of this.pendingApprovals.entries()) {
+      rec.rejected = true;
+      this.rejectedTokens.add(token);
+      this.approvedTokens.delete(token);
+      const waiters = this.approvalWaiters.get(token) ?? [];
+      this.approvalWaiters.delete(token);
+      for (const w of waiters) {
+        w.resolve("rejected");
+      }
+      count++;
+    }
+    this.pendingApprovals.clear();
+    return count;
+  }
+
+  public deleteAuditLog(auditId: string): boolean {
+    const idx = this.auditLog.findIndex((entry) => entry.auditId === auditId);
+    if (idx === -1) return false;
+    this.auditLog.splice(idx, 1);
+    this.flushAuditToDisk();
+    return true;
+  }
+
+  public clearAuditLogs(): number {
+    const count = this.auditLog.length;
+    this.auditLog.length = 0;
+    this.flushAuditToDisk();
+    return count;
+  }
+
   public getAuditLogs(limit = 50): AuditLogEntry[] {
+    if (limit <= 0) return this.auditLog.slice();
     return this.auditLog.slice(-limit);
   }
 
@@ -413,8 +539,9 @@ export class PolicyGuard {
       typeof entry.argsPreview === "string" && this.secretVault
         ? this.secretVault.redactSecrets(entry.argsPreview)
         : entry.argsPreview;
+    const auditId = entry.auditId || `aud_${this.nextAuditSeq++}`;
     const full: any = {
-      auditId: `aud_${this.auditLog.length + 1}`,
+      auditId,
       timestamp: new Date().toISOString(),
       ...entry,
       argsPreview: safePreview,
@@ -424,6 +551,7 @@ export class PolicyGuard {
     if (this.auditLog.length > maxAuditLogs) {
       this.auditLog.splice(0, this.auditLog.length - maxAuditLogs);
     }
+    this.scheduleAuditSave();
     return full;
   }
 }

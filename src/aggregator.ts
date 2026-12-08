@@ -88,6 +88,14 @@ export class McpAggregator {
     );
   }
 
+  public clearRestartTimer(serverId: string): void {
+    const timer = this.restartTimers.get(serverId);
+    if (timer) {
+      clearTimeout(timer);
+      this.restartTimers.delete(serverId);
+    }
+  }
+
   public clearAllRestartTimers(): void {
     for (const timer of this.restartTimers.values()) {
       clearTimeout(timer);

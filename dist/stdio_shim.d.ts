@@ -14,6 +14,7 @@ export declare class StdioShim {
     private closing;
     constructor(rootDir: string);
     private isDaemonAlive;
+    private getConfiguredPort;
     /**
      * Ensures the single-instance Core Daemon is running; if not, spawns it silently in background.
      */

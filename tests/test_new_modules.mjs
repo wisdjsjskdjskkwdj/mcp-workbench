@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
-import { HealthWatchdog } from "./dist/health_watchdog.js";
-import { ToolResultCache, TokenBucketRateLimiter } from "./dist/cache_limiter.js";
-import { TelemetryMetrics } from "./dist/telemetry_metrics.js";
-import { SecretVault } from "./dist/secret_vault.js";
-import { WebDashboard } from "./dist/web_dashboard.js";
-import { WorkbenchDaemon } from "./dist/daemon.js";
+import { HealthWatchdog } from "../dist/health_watchdog.js";
+import { ToolResultCache, TokenBucketRateLimiter } from "../dist/cache_limiter.js";
+import { TelemetryMetrics } from "../dist/telemetry_metrics.js";
+import { SecretVault } from "../dist/secret_vault.js";
+import { WebDashboard } from "../dist/web_dashboard.js";
+import { WorkbenchDaemon } from "../dist/daemon.js";
 
 const TEST_DIR = path.resolve("./.workbench_test_modules");
 
@@ -31,12 +31,12 @@ async function runTests() {
   vault.setSecret("db_password", "super_secret_pg_pwd_42!", "Database Root Password");
 
   // Verify file on disk does NOT contain plaintext!
-  const vaultDiskRaw = fs.readFileSync(path.join(TEST_DIR, ".workbench_vault.json"), "utf-8");
+  const vaultDiskRaw = fs.readFileSync(path.join(TEST_DIR, ".workbench-secrets.enc.json"), "utf-8");
   assert(!vaultDiskRaw.includes("sk-proj-test1234567890abcdef"), "PLAINTEXT_LEAK: Secret found in vault file!");
   assert(!vaultDiskRaw.includes("super_secret_pg_pwd_42!"), "PLAINTEXT_LEAK: DB password found in vault file!");
 
   // Verify master key is 32 bytes (64 hex characters)
-  const masterKeyRaw = fs.readFileSync(path.join(TEST_DIR, ".workbench-vault.key"), "utf-8");
+  const masterKeyRaw = fs.readFileSync(path.join(TEST_DIR, ".workbench-master.key"), "utf-8");
   assert.equal(masterKeyRaw.trim().length, 64, "Master key must be 32 bytes hex encoded.");
 
   // Verify decryption

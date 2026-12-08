@@ -177,6 +177,28 @@ export class MetaToolsProvider {
         },
       },
       {
+        name: "studio__server__stop",
+        description: "Stop an active MCP Server process without deleting it from configuration.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: "string", description: "Server ID to stop" },
+          },
+          required: ["id"],
+        },
+      },
+      {
+        name: "studio__server__start",
+        description: "Start a stopped MCP Server process and discover its tools.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: "string", description: "Server ID to start" },
+          },
+          required: ["id"],
+        },
+      },
+      {
         name: "studio__server__restart",
         description: "Restart an existing MCP Server or reload a virtual OpenAPI connector.",
         inputSchema: {
@@ -786,6 +808,9 @@ export class MetaToolsProvider {
         const id = String(args.id ?? "").trim();
         const cfg = this.registry.getDesiredServer(id);
         const driver = cfg?.serverType ?? "stdio_process";
+        this.aggregator.clearRestartTimer(id);
+        this.aggregator.toolCache?.clearServer(id);
+        this.aggregator.healthWatchdog?.clearServer(id);
         if (driver === "virtual_openapi" && this.openApiConnector) {
           this.openApiConnector.removeVirtualConnector(id);
         } else if (driver === "software_bridge" && this.softwareBridge) {
@@ -807,13 +832,49 @@ export class MetaToolsProvider {
         };
       }
 
+      case "studio.server.stop": {
+        const id = String(args.id ?? "").trim();
+        const cfg = this.registry.getDesiredServer(id);
+        const driver = cfg?.serverType ?? "stdio_process";
+        this.aggregator.clearRestartTimer(id);
+        this.registry.setServerEnabled(id, false);
+        if (driver === "virtual_openapi" && this.openApiConnector) {
+          this.registry.clearServerTools(id);
+          this.registry.updateRuntimeState(id, { phase: "stopped", pid: null });
+        } else if (driver === "software_bridge" && this.softwareBridge) {
+          this.softwareBridge.handlePluginDisconnect(id);
+          this.registry.clearServerTools(id);
+          this.registry.updateRuntimeState(id, { phase: "stopped", pid: null });
+        } else {
+          await this.processPool.stopServerProcess(id);
+          this.registry.clearServerTools(id);
+          this.registry.updateRuntimeState(id, { phase: "stopped", pid: null });
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                status: "stopped",
+                serverId: id,
+              }),
+            },
+          ],
+        };
+      }
+
+      case "studio.server.start":
       case "studio.server.restart": {
         const id = String(args.id ?? "").trim();
         const cfg = this.registry.getDesiredServer(id);
         if (!cfg) {
           throw new Error(`Server '${id}' not found in workbench.json.`);
         }
-        const driver = cfg.serverType ?? "stdio_process";
+        this.aggregator.clearRestartTimer(id);
+        this.aggregator.healthWatchdog?.resetServer(id);
+        this.registry.setServerEnabled(id, true);
+        const updatedCfg = this.registry.getDesiredServer(id) ?? cfg;
+        const driver = updatedCfg.serverType ?? "stdio_process";
         if (driver === "virtual_openapi" && this.openApiConnector) {
           const tools = this.openApiConnector.restorePersistedConnector(id);
           return {
@@ -830,7 +891,7 @@ export class MetaToolsProvider {
           };
         }
         await this.processPool.stopServerProcess(id);
-        const tools = await this.aggregator.connectAndDiscoverServer(cfg);
+        const tools = await this.aggregator.connectAndDiscoverServer(updatedCfg);
         return {
           content: [
             {

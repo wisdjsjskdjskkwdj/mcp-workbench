@@ -24,11 +24,15 @@ export declare class WorkbenchRegistry extends EventEmitter {
     saveDesiredConfigAtomically(): void;
     reloadDesiredConfigFromDisk(): boolean;
     isWebUiEnabled(): boolean;
+    getPort(): number | undefined;
+    setPort(port: number): void;
     setWebUiEnabled(enabled: boolean): boolean;
     getDesiredServers(): DesiredServerConfig[];
     getDesiredServer(serverId: string): DesiredServerConfig | undefined;
     upsertDesiredServer(config: DesiredServerConfig): void;
+    setServerEnabled(serverId: string, enabled: boolean): boolean;
     removeDesiredServer(serverId: string): boolean;
+    removeDesiredServers(serverIds: string[]): string[];
     updateRuntimeState(serverId: string, patch: Partial<ActualServerRuntimeState>): ActualServerRuntimeState;
     getRuntimeState(serverId: string): ActualServerRuntimeState | undefined;
     getAllRuntimeStates(): ActualServerRuntimeState[];

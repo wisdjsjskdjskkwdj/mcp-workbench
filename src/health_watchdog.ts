@@ -194,6 +194,16 @@ export class HealthWatchdog extends EventEmitter {
     }
   }
 
+  public resetServer(serverId: string): void {
+    this.healthMap.delete(serverId);
+    this.restartHistory.delete(serverId);
+    this.isAutoHealing.delete(serverId);
+  }
+
+  public clearServer(serverId: string): void {
+    this.resetServer(serverId);
+  }
+
   public getHealthStatus(serverId: string): ServerHealthStatus {
     return this.getOrCreateStatus(serverId);
   }

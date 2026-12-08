@@ -6,6 +6,7 @@ interface EncryptedRecord {
   iv: string;
   authTag: string;
   ciphertext: string;
+  description?: string;
   updatedAt: string;
 }
 
@@ -28,6 +29,7 @@ export class SecretVault {
   private readonly vaultPath: string;
   private readonly masterKey: Buffer;
   private readonly cache = new Map<string, string>();
+  private readonly descriptions = new Map<string, string>();
 
   constructor(rootDir: string) {
     const resolvedRoot = path.resolve(rootDir);
@@ -71,6 +73,9 @@ export class SecretVault {
           decipher.final(),
         ]).toString("utf-8");
         this.cache.set(name, decrypted);
+        if (enc.description) {
+          this.descriptions.set(name, enc.description);
+        }
       }
     } catch {
       // Ignore corrupt vault file
@@ -91,6 +96,7 @@ export class SecretVault {
         iv: iv.toString("hex"),
         authTag: authTag.toString("hex"),
         ciphertext: encrypted.toString("hex"),
+        description: this.descriptions.get(name),
         updatedAt: new Date().toISOString(),
       };
     }
@@ -107,7 +113,11 @@ export class SecretVault {
     fs.renameSync(tmpPath, this.vaultPath);
   }
 
-  public setSecret(name: string, value: string, _description?: string): void {
+  public getSecret(name: string): string | undefined {
+    return this.cache.get(name.trim());
+  }
+
+  public setSecret(name: string, value: string, description?: string): void {
     const cleanName = name.trim();
     if (!/^[a-zA-Z0-9_]+$/.test(cleanName)) {
       throw new Error(
@@ -115,11 +125,17 @@ export class SecretVault {
       );
     }
     this.cache.set(cleanName, value);
+    if (description) {
+      this.descriptions.set(cleanName, description);
+    } else {
+      this.descriptions.delete(cleanName);
+    }
     this.persistVaultToDisk();
   }
 
   public deleteSecret(name: string): boolean {
     const existed = this.cache.delete(name.trim());
+    this.descriptions.delete(name.trim());
     if (existed) {
       this.persistVaultToDisk();
     }
@@ -130,6 +146,7 @@ export class SecretVault {
     return Array.from(this.cache.keys()).map((key) => ({
       key,
       placeholder: `$secret:${key}`,
+      description: this.descriptions.get(key) ?? "",
       configured: true,
     }));
   }
@@ -139,7 +156,7 @@ export class SecretVault {
   }
 
   public resolveString(input: string): string {
-    return input.replace(
+    let res = input.replace(
       /\$\{?secret:([a-zA-Z0-9_]+)\}?/g,
       (_match, secretName: string) => {
         if (!this.cache.has(secretName)) {
@@ -150,6 +167,18 @@ export class SecretVault {
         return this.cache.get(secretName) as string;
       }
     );
+    res = res.replace(
+      /vault:\/\/([a-zA-Z0-9_]+)/g,
+      (_match, secretName: string) => {
+        if (!this.cache.has(secretName)) {
+          throw new Error(
+            `SECRET_NOT_FOUND: Placeholder 'vault://${secretName}' is not set in SecretVault.`
+          );
+        }
+        return this.cache.get(secretName) as string;
+      }
+    );
+    return res;
   }
 
   public resolveVaultString(input: string): string {

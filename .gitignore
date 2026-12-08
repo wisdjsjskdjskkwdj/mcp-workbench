@@ -11,14 +11,28 @@
 .workbench-clients.json
 .workbench-profiles.json
 .workbench-policies.json
+.workbench-audit-history.json
+.workbench-custom-adapters.json
+.workbench-ignored-clients.json
+.workbench_test_modules/
+.workbench_test_*/
+custom_servers/
 *.tmp.*
 .tmp.*
+
+# Local deployment and helper scripts
+push-to-github.bat
+*.push.*
+
+# Offline installers and local portable runtimes
+installers/
+runtime/
 
 # Temporary client backup files from binder testing
 *.bak
 *.workbench.bak
 
-# Dependencies (if installed)
+# Dependencies
 node_modules/
 
 # OS specific files

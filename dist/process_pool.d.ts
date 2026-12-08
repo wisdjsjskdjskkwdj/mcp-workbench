@@ -18,6 +18,7 @@ export declare class ProcessPool extends EventEmitter {
     startServerProcess(config: DesiredServerConfig): Promise<void>;
     sendRequest(serverId: string, method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<unknown>;
     sendNotification(serverId: string, method: string, params?: Record<string, unknown>): void;
+    private cleanupProcessEntryResources;
     stopServerProcess(serverId: string): Promise<void>;
     stopAll(): Promise<void>;
 }

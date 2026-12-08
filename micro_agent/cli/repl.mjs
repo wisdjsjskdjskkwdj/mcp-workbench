@@ -34,7 +34,7 @@ export class ReplSession {
       "help", "status", "servers", "tools", "call", "search", 
       "invoke", "add", "remove", "scan", "bind", "unbind", "test",
       "policy", "bridge", "connector", "dashboard", "ui", "metrics", "circuits", "vault",
-      "history", "snapshot", "diff", "rollback", "undo", "restart", "clear", "exit", "quit"
+      "history", "snapshot", "diff", "rollback", "undo", "restart", "stop", "clear", "exit", "quit"
     ];
 
     this.rl = readline.createInterface({
@@ -138,7 +138,7 @@ export class ReplSession {
       ["circuits", "查看下游 MCP 服务探活状态与熔断器 (Circuit Breaker) 状态"],
       ["vault <list|set>", "管理 AES-256-GCM 加密保险箱敏感凭据 (如 API Key)"],
       ["policy <list|audit>", "查看安全策略待批调用或审计日志 (例如: policy audit 10)"],
-      ["bridge", "查看宿主软件反向 IPC 网桥状态 (Revit, Blender 等)"],
+      ["bridge", "查看宿主软件反向 IPC 网桥状态"],
       ["connector import <id> <file>", "导入 OpenAPI 规范并自动挂载为虚拟 MCP 服务"],
       ["test [suite]", "快速执行测试套件 (可选: all, math, clock, cold, weather, client)"],
       ["history [limit]", "查看项目历史版本、快照记录与工作区状态"],
@@ -147,6 +147,7 @@ export class ReplSession {
       ["rollback <target>", "一键安全回退到指定快照 (自动创建回退前安全备份)"],
       ["undo", "一键撤销刚才的所有本地临时改动，秒级恢复干净状态"],
       ["restart", "彻底重启后台网关守护进程并重载最新代码与工具"],
+      ["stop", "彻底关闭后台网关守护进程与网页控制台"],
       ["clear", "清空终端屏幕"],
       ["exit / quit", "安全退出控制台"],
     ];
@@ -246,8 +247,13 @@ export class ReplSession {
 
       case "dashboard":
       case "ui": {
+        let port = 43110;
+        try {
+          const lock = JSON.parse(fs.readFileSync(path.join(this.rootDir, ".workbench-daemon.lock.json"), "utf-8"));
+          if (lock && lock.port) port = lock.port;
+        } catch {}
         console.log(`\n🖥️  ${C.bold}${C.cyan}MCP Workbench 内置 Web 控制台与遥测仪表盘:${C.reset}`);
-        console.log(`  🔗 ${C.green}http://127.0.0.1:43110/ui${C.reset}\n`);
+        console.log(`  🔗 ${C.green}http://127.0.0.1:${port}/ui${C.reset}\n`);
         break;
       }
 
@@ -364,10 +370,36 @@ export class ReplSession {
         this.printBanner();
         break;
 
+      case "stop":
+      case "shutdown": {
+        console.log(C.yellow + "正在彻底关闭后台网关与网页端..." + C.reset);
+        const lockPath = path.join(this.rootDir, ".workbench-daemon.lock.json");
+        try {
+          if (fs.existsSync(lockPath)) {
+            const lock = JSON.parse(fs.readFileSync(lockPath, "utf-8"));
+            if (lock && lock.pid) {
+              if (process.platform === "win32") {
+                try { execSync(`taskkill /F /T /PID ${lock.pid}`, { stdio: "ignore" }); } catch {}
+              } else {
+                try { process.kill(lock.pid, "SIGKILL"); } catch {}
+              }
+            }
+            try { fs.unlinkSync(lockPath); } catch {}
+          }
+        } catch {}
+        try { await this.client.close(); } catch {}
+        this.isClosed = true;
+        this.rl.close();
+        console.log(C.green + "✓ 后台网关及网页端已彻底关闭退出。\n" + C.reset);
+        process.exit(0);
+        break;
+      }
+
       case "exit":
       case "quit":
         this.isClosed = true;
         this.rl.close();
+        console.log(C.gray + "\n已退出黑窗口终端。如需彻底关闭后台网关与网页端，可双击 stop.bat 或在终端中输入 stop。\n" + C.reset);
         break;
 
       default:

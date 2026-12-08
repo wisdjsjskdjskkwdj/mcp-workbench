@@ -29,6 +29,7 @@ export declare class SoftwareBridge {
     registerPlugin(reg: BridgePluginRegistration): ToolRecord[];
     attachCommandStream(bridgeId: string, req: http.IncomingMessage, res: http.ServerResponse): void;
     handlePluginDisconnect(bridgeId: string): void;
+    disposeAll(): void;
     private readonly bridgeQueues;
     isBridgeServer(serverId: string): boolean;
     invokeBridgeTool(bridgeId: string, toolName: string, args: Record<string, unknown>, timeoutMs?: number): Promise<unknown>;

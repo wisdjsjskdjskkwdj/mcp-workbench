@@ -24,7 +24,7 @@ export interface AuditLogEntry {
     serverId: string;
     toolName: string;
     riskLevel: RiskLevel;
-    decision: "allowed" | "blocked_regex" | "blocked_approval_required" | "approved_token" | "approved_live_hold" | "rejected_by_admin" | "blocked_profile" | "blocked_admin_rejected";
+    decision: "allowed" | "blocked_regex" | "blocked_approval_required" | "approved_token" | "approved_live_hold" | "rejected_by_admin" | "blocked_profile" | "blocked_admin_rejected" | "execution_error";
     reason: string;
     durationMs: number;
     argsPreview: string;
@@ -50,8 +50,16 @@ export declare class PolicyGuard {
     private readonly rejectedTokens;
     private readonly approvalWaiters;
     private readonly auditLog;
+    private readonly auditStoragePath;
+    private readonly retentionDays;
+    private nextAuditSeq;
+    private auditSaveTimer?;
     secretVault?: SecretVault;
     constructor(adminSecret: string, secretVault?: SecretVault, rootDir?: string);
+    private loadAuditFromDisk;
+    flushAuditToDisk(): void;
+    private scheduleAuditSave;
+    getAuditRetentionDays(): number;
     private loadFromDisk;
     private saveToDisk;
     setPolicyRule(rule: PolicyRule): PolicyRule;
@@ -68,6 +76,9 @@ export declare class PolicyGuard {
      * Out-of-Band Human/GUI Rejection: allows an admin to actively reject/dismiss a pending approval request.
      */
     rejectPendingTokenWithAdminSecret(approvalToken: string, providedAdminSecret: string, reason?: string): boolean;
+    clearPendingApprovals(providedAdminSecret?: string): number;
+    deleteAuditLog(auditId: string): boolean;
+    clearAuditLogs(): number;
     getAuditLogs(limit?: number): AuditLogEntry[];
     verifyCallPermission(serverId: string, originalName: string, exposedName: string, args: Record<string, unknown>, callerPpid?: number | null, callerCwd?: string | null): Promise<Record<string, string>>;
     private sweepExpiredApprovals;

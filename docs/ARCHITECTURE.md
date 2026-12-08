@@ -18,7 +18,7 @@
 ## 2. 工作区目录分类与结构
 
 ```text
-F:\mcp-workbench-prototype-v0.0.3\
+mcp-workbench/
 ├── .git/                     # 本地 Git 版本历史与快照标签存储
 ├── .gitignore                # 运行时锁文件、日志与备份排除配置
 ├── docs/                     # 项目设计文档与规范说明
@@ -101,12 +101,10 @@ flowchart TD
     subgraph Downstream [纳管的 MCP 服务集群]
         MathOps[math_ops: 基础数学运算]
         SysClock[sys_clock: 系统时间]
-        Revit[revit2018: Autodesk Revit 2018 工业直控]
-        REA[rea: 逆向分析工具]
+        CustomServers[custom_servers: 用户动态上传/拉取的服务]
     end
 
     Pool --> MathOps
     Pool --> SysClock
-    Pool --> Revit
-    Pool --> REA
+    Pool --> CustomServers
 ```

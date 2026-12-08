@@ -12,11 +12,13 @@ export declare class SecretVault {
     private readonly vaultPath;
     private readonly masterKey;
     private readonly cache;
+    private readonly descriptions;
     constructor(rootDir: string);
     private loadOrCreateMasterKey;
     private loadVaultFromDisk;
     private persistVaultToDisk;
-    setSecret(name: string, value: string, _description?: string): void;
+    getSecret(name: string): string | undefined;
+    setSecret(name: string, value: string, description?: string): void;
     deleteSecret(name: string): boolean;
     listSecretKeys(): Array<Record<string, any>>;
     listSecretsMetadata(): Array<Record<string, any>>;

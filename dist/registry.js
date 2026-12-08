@@ -81,6 +81,13 @@ export class WorkbenchRegistry extends EventEmitter {
     isWebUiEnabled() {
         return this.desiredConfig.webUiEnabled !== false;
     }
+    getPort() {
+        return this.desiredConfig.port;
+    }
+    setPort(port) {
+        this.desiredConfig.port = port;
+        this.saveDesiredConfigAtomically();
+    }
     setWebUiEnabled(enabled) {
         this.desiredConfig.webUiEnabled = enabled;
         this.saveDesiredConfigAtomically();
@@ -111,6 +118,17 @@ export class WorkbenchRegistry extends EventEmitter {
         }
         this.saveDesiredConfigAtomically();
     }
+    setServerEnabled(serverId, enabled) {
+        assertSafeIdentifier(serverId, "serverId");
+        const cfg = this.desiredConfig.servers[serverId];
+        if (!cfg)
+            return false;
+        if (cfg.enabled === enabled)
+            return true;
+        cfg.enabled = enabled;
+        this.saveDesiredConfigAtomically();
+        return true;
+    }
     removeDesiredServer(serverId) {
         assertSafeIdentifier(serverId, "serverId");
         if (!this.desiredConfig.servers[serverId])
@@ -120,6 +138,22 @@ export class WorkbenchRegistry extends EventEmitter {
         this.runtimeStates.delete(serverId);
         this.saveDesiredConfigAtomically();
         return true;
+    }
+    removeDesiredServers(serverIds) {
+        const removed = [];
+        for (const id of serverIds) {
+            assertSafeIdentifier(id, "serverId");
+            if (this.desiredConfig.servers[id]) {
+                delete this.desiredConfig.servers[id];
+                this.clearServerTools(id);
+                this.runtimeStates.delete(id);
+                removed.push(id);
+            }
+        }
+        if (removed.length > 0) {
+            this.saveDesiredConfigAtomically();
+        }
+        return removed;
     }
     updateRuntimeState(serverId, patch) {
         const cfg = this.desiredConfig.servers[serverId];

@@ -28,6 +28,7 @@ export interface ProfileConfig {
 }
 export interface WorkbenchDesiredConfig {
     version: string;
+    port?: number;
     webUiEnabled?: boolean;
     activeProfile: string;
     profiles: Record<string, ProfileConfig>;

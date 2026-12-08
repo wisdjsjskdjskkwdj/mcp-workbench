@@ -13,6 +13,7 @@ export interface ClientAdapterRecipe {
      */
     reloadBehavior: "hot_watch" | "exit_overwrite";
     portableConfigRelPath: string;
+    isCustom?: boolean;
 }
 export interface DiscoveredClientStatus {
     clientId: string;
@@ -27,6 +28,9 @@ export interface DiscoveredClientStatus {
     backupPath: string | null;
     importedServers: string[];
     warning: string | null;
+    isCustom?: boolean;
+    removable?: boolean;
+    bindMode?: "exclusive" | "side_by_side";
 }
 /**
  * Resilient JSONC (JSON with Comments and Trailing Commas) Parser.
@@ -61,10 +65,26 @@ export declare class ClientAutoBinder {
     private readonly rootDir;
     private readonly shimScriptPath;
     private readonly bindingsStoragePath;
+    private readonly customAdaptersStoragePath;
+    private readonly ignoredConfigsStoragePath;
     private readonly adapters;
     private readonly bindings;
+    private readonly ignoredConfigPaths;
     private readonly activeSessionsByPpid;
+    private cachedProcesses;
     constructor(registry: WorkbenchRegistry, rootDir: string, aggregator?: McpAggregator);
+    private loadPersistedCustomAdapters;
+    private savePersistedCustomAdapters;
+    private loadIgnoredConfigPaths;
+    private saveIgnoredConfigPaths;
+    getIgnoredConfigCount(): number;
+    restoreIgnoredClients(): number;
+    addCustomClient(name?: string, configPath?: string): DiscoveredClientStatus;
+    removeCustomClient(clientId: string): boolean;
+    /**
+     * Resets a built-in client's manual path / binding record and re-runs discovery.
+     */
+    resetClientBinding(clientId: string): DiscoveredClientStatus | null;
     private loadPersistedBindings;
     private savePersistedBindings;
     /**
@@ -75,10 +95,22 @@ export declare class ClientAutoBinder {
     private mergeTomlConfig;
     private registerBuiltinAdapters;
     registerCustomAdapter(recipe: ClientAdapterRecipe): void;
-    inspectRunningProcesses(): RunningProcessInfo[];
-    private resolveConfigFromProcess;
+    inspectRunningProcesses(forceRefresh?: boolean): RunningProcessInfo[];
     /**
-     * Executes the 4-Layer Pre-Bind Discovery Funnel (L1 Standard -> L2 Pre-provision -> L3 Runtime Process -> L4 Manual).
+     * Inspects an actual config file on disk to determine whether `mcp-workbench` is mounted
+     * and what other MCP servers are defined in it.
+     */
+    private inspectConfigFileOnDisk;
+    /**
+     * Surgically removes `mcp-workbench` from a JSON or TOML config file without overwriting other user settings.
+     */
+    private removeWorkbenchFromConfigFile;
+    private resolveConfigFromProcess;
+    private matchRunningProcessForAdapter;
+    private isRemovableClient;
+    /**
+     * Executes the 4-Layer Pre-Bind Discovery Funnel (L1 Standard -> L2 Pre-provision -> L3 Runtime Process -> L4 Manual),
+     * while verifying live on-disk mounting state so manual edits or drift are always reflected accurately.
      */
     scanClients(): DiscoveredClientStatus[];
     /**
@@ -98,5 +130,7 @@ export declare class ClientAutoBinder {
      * - Supports `mode: "exclusive" | "side_by_side"` (default `"exclusive"` with automatic server import & startup).
      */
     bindClient(clientId: string, manualPath?: string, options?: Record<string, boolean | string | undefined>): Promise<DiscoveredClientStatus>;
-    unbindClient(clientId: string): boolean;
+    unbindClient(clientId: string, options?: {
+        removeFromConfigOnly?: boolean;
+    }): boolean;
 }

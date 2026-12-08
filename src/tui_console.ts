@@ -270,6 +270,8 @@ export class TuiConsole {
           `${ANSI.orange}╭─── ✻ MCP Workbench Terminal Commands ────────────────────────────────────────╮${ANSI.reset}`,
           `  ${ANSI.cyan}/status${ANSI.reset}                  Show live gateway status, servers & approval alerts`,
           `  ${ANSI.cyan}/servers${ANSI.reset}                 List all managed MCP servers across 4 driver types`,
+          `  ${ANSI.cyan}/start <server_id>${ANSI.reset}       Start a stopped MCP server`,
+          `  ${ANSI.cyan}/stop <server_id>${ANSI.reset}        Stop/close a running MCP server`,
           `  ${ANSI.cyan}/restart <server_id>${ANSI.reset}     Restart a managed MCP server or reload OpenAPI spec`,
           `  ${ANSI.cyan}/remove <server_id>${ANSI.reset}      Stop and remove a managed MCP server`,
           `  ${ANSI.cyan}/clients${ANSI.reset}                 Scan local AI clients (Cursor, Claude Code, Codex, etc.)`,
@@ -344,6 +346,18 @@ export class TuiConsole {
               `${s.phase === "running" ? ANSI.green + "●" : ANSI.red + "○"}${ANSI.reset} ${ANSI.bold}${s.serverId}${ANSI.reset} [${s.serverType}] phase=${s.phase} pid=${s.pid ?? "-"} restarts=${s.restartCount ?? 0}`
           )
           .join("\n");
+      }
+
+      case "/start": {
+        if (!arg1) return `${ANSI.red}Usage: /start <server_id>${ANSI.reset}`;
+        await this.adminPost("/admin/server-action", { action: "start", id: arg1 });
+        return `${ANSI.green}✓ Started server '${arg1}'.${ANSI.reset}`;
+      }
+
+      case "/stop": {
+        if (!arg1) return `${ANSI.red}Usage: /stop <server_id>${ANSI.reset}`;
+        await this.adminPost("/admin/server-action", { action: "stop", id: arg1 });
+        return `${ANSI.yellow}✓ Stopped server '${arg1}'.${ANSI.reset}`;
       }
 
       case "/restart": {

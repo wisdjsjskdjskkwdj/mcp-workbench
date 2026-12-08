@@ -1,12 +1,12 @@
-import { BuilderSandbox } from "./dist/builder_sandbox.js";
-import { OpenApiConnector } from "./dist/openapi_connector.js";
-import { ContextProfileRouter } from "./dist/profile_router.js";
-import { PolicyGuard } from "./dist/policy_guard.js";
-import { SoftwareBridge } from "./dist/software_bridge.js";
-import { ClientAutoBinder } from "./dist/client_binder.js";
-import { WorkbenchRegistry } from "./dist/registry.js";
-import { McpAggregator } from "./dist/aggregator.js";
-import { ProcessPool } from "./dist/process_pool.js";
+import { BuilderSandbox } from "../dist/builder_sandbox.js";
+import { OpenApiConnector } from "../dist/openapi_connector.js";
+import { ContextProfileRouter } from "../dist/profile_router.js";
+import { PolicyGuard } from "../dist/policy_guard.js";
+import { SoftwareBridge } from "../dist/software_bridge.js";
+import { ClientAutoBinder } from "../dist/client_binder.js";
+import { WorkbenchRegistry } from "../dist/registry.js";
+import { McpAggregator } from "../dist/aggregator.js";
+import { ProcessPool } from "../dist/process_pool.js";
 import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
@@ -127,7 +127,7 @@ try {
 
   let token = "";
   try {
-    policy.verifyCallPermission("vault_srv", "purge", "vault_purge", { force: true });
+    await policy.verifyCallPermission("vault_srv", "purge", "vault_purge", { force: true });
   } catch (err) {
     const match = err.message.match(/APPROVAL_REQUIRED\[(.*?)\]/);
     if (match) token = match[1];

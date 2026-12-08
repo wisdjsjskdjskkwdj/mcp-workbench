@@ -17,7 +17,11 @@
     "tui": "node ./dist/tui_console.js",
     "agent": "node ./micro_agent/run_agent.mjs",
     "agent:test": "node ./micro_agent/test_agent.mjs",
-    "cli": "node ./micro_agent/cli_frontend.mjs"
+    "cli": "node ./micro_agent/cli_frontend.mjs",
+    "test": "node ./tests/test_new_modules.mjs",
+    "test:security": "node ./tests/test_adversarial_security.mjs",
+    "test:bottlenecks": "node ./tests/test_modular_bottlenecks.mjs",
+    "test:all": "node ./tests/test_adversarial_security.mjs && node ./tests/test_modular_bottlenecks.mjs && node ./tests/test_new_modules.mjs"
   },
   "engines": {
     "node": ">=18.0.0"

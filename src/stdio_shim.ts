@@ -35,6 +35,17 @@ export class StdioShim {
     }
   }
 
+  private getConfiguredPort(): number {
+    const configPath = path.join(this.rootDir, "workbench.json");
+    if (fs.existsSync(configPath)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+        if (typeof raw.port === "number") return raw.port;
+      } catch {}
+    }
+    return Number(process.env.MCP_WORKBENCH_PORT ?? 43110);
+  }
+
   /**
    * Ensures the single-instance Core Daemon is running; if not, spawns it silently in background.
    */
@@ -57,7 +68,7 @@ export class StdioShim {
       }
     }
 
-    // Defensive auto-heal: detect orphaned zombie daemon holding port 43110 without lockfile
+    // Defensive auto-heal: detect orphaned zombie daemon holding target port without lockfile
     const orphanedPid = await this.queryOrphanedDaemonPid();
     if (orphanedPid !== null) {
       try {
@@ -80,13 +91,14 @@ export class StdioShim {
     }
 
     // Spawn daemon.js in detached mode
+    const targetPort = this.getConfiguredPort();
     const daemonScript = path.join(this.rootDir, "dist", "daemon.js");
     const child = spawn(process.execPath, [daemonScript], {
       cwd: this.rootDir,
       env: {
         ...process.env,
         MCP_WORKBENCH_ROOT: this.rootDir,
-        MCP_WORKBENCH_PORT: process.env.MCP_WORKBENCH_PORT ?? "43110",
+        MCP_WORKBENCH_PORT: process.env.MCP_WORKBENCH_PORT ?? String(targetPort),
       },
       detached: true,
       stdio: "ignore",
@@ -115,7 +127,7 @@ export class StdioShim {
   }
 
   private queryOrphanedDaemonPid(): Promise<number | null> {
-    const targetPort = Number(process.env.MCP_WORKBENCH_PORT ?? 43110);
+    const targetPort = this.getConfiguredPort();
     return new Promise((resolve) => {
       const req = http.request(
         {
@@ -164,8 +176,19 @@ export class StdioShim {
           timeout: 1500,
         },
         (res) => {
-          res.resume();
-          resolve(res.statusCode === 200);
+          let data = "";
+          res.on("data", (chunk: Buffer) => {
+            data += chunk.toString("utf-8");
+          });
+          res.on("end", () => {
+            try {
+              const parsed = JSON.parse(data);
+              // Ensure the daemon is healthy AND the PID matches our lockfile!
+              resolve(res.statusCode === 200 && parsed.pid === lock.pid);
+            } catch {
+              resolve(res.statusCode === 200);
+            }
+          });
         }
       );
       req.on("error", () => resolve(false));
@@ -322,8 +345,8 @@ export class StdioShim {
         let body = "";
         res.on("data", (chunk) => (body += chunk));
         res.on("end", () => {
-          if (res.statusCode === 401 && !isRetry) {
-            // Conflict 4 Fix: Daemon restarted and generated a new token; self-heal and retry once!
+          if ((res.statusCode === 401 || res.statusCode === 403) && !isRetry) {
+            // Self-heal: Daemon restarted with a new token or stale lockfile; refresh and retry once!
             void this.ensureDaemonRunning().then((freshLock) => {
               this.lockInfo = freshLock;
               this.subscribeNotifications();

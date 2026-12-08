@@ -13,6 +13,8 @@ import type { CommandResolver } from "./command_resolver.js";
 interface ManagedProcessEntry {
   config: DesiredServerConfig;
   child: ChildProcessWithoutNullStreams;
+  rlOut?: readline.Interface;
+  rlErr?: readline.Interface;
   pendingRequests: Map<
     string | number,
     {
@@ -117,6 +119,7 @@ export class ProcessPool extends EventEmitter {
     });
 
     const rlOut = readline.createInterface({ input: child.stdout });
+    entry.rlOut = rlOut;
     rlOut.on("line", (line) => {
       const trimmed = line.trim();
       if (!trimmed) return;
@@ -140,6 +143,7 @@ export class ProcessPool extends EventEmitter {
     });
 
     const rlErr = readline.createInterface({ input: child.stderr });
+    entry.rlErr = rlErr;
     rlErr.on("line", (line) => {
       const safeLine = this.secretVault
         ? this.secretVault.redactSecrets(line)
@@ -241,43 +245,76 @@ export class ProcessPool extends EventEmitter {
     } catch {}
   }
 
+  private cleanupProcessEntryResources(entry: ManagedProcessEntry): void {
+    for (const [, pending] of entry.pendingRequests) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error(`Server ${entry.config.id} stopped`));
+    }
+    entry.pendingRequests.clear();
+    try { entry.rlOut?.close(); } catch {}
+    try { entry.rlErr?.close(); } catch {}
+    try { entry.child.stdin?.destroy(); } catch {}
+    try { entry.child.stdout?.destroy(); } catch {}
+    try { entry.child.stderr?.destroy(); } catch {}
+  }
+
   public async stopServerProcess(serverId: string): Promise<void> {
     const entry = this.processes.get(serverId);
     if (!entry) return;
     entry.stoppingIntentionally = true;
     return new Promise((resolve) => {
       if (entry.child.killed || entry.child.exitCode !== null) {
+        this.cleanupProcessEntryResources(entry);
         this.processes.delete(serverId);
         resolve();
         return;
       }
-      const exitTimer = setTimeout(() => {
-        this.processes.delete(serverId);
-        resolve();
-      }, 2000);
-      entry.child.once("exit", () => {
+      let settled = false;
+      let killTimer: NodeJS.Timeout | undefined;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
         clearTimeout(exitTimer);
+        if (killTimer) clearTimeout(killTimer);
+        this.cleanupProcessEntryResources(entry);
         this.processes.delete(serverId);
         resolve();
-      });
+      };
+      const exitTimer = setTimeout(() => {
+        if (process.platform !== "win32" && !entry.child.killed) {
+          try { entry.child.kill("SIGKILL"); } catch {}
+        }
+        finish();
+      }, 2000);
+      exitTimer.unref();
+
+      entry.child.once("exit", finish);
+
       if (process.platform === "win32" && entry.child.pid) {
         try {
-          execSync(`taskkill /F /T /PID ${entry.child.pid}`, { stdio: "ignore" });
+          execSync(`taskkill /F /T /PID ${entry.child.pid}`, { stdio: "ignore", windowsHide: true });
         } catch {
-          entry.child.kill("SIGKILL");
+          try { entry.child.kill("SIGKILL"); } catch {}
         }
+        // Fallback if exit event is delayed after tree kill
+        killTimer = setTimeout(finish, 300);
+        killTimer.unref();
       } else {
-        entry.child.kill("SIGTERM");
-        setTimeout(() => {
-          if (!entry.child.killed) entry.child.kill("SIGKILL");
-          resolve();
+        try { entry.child.kill("SIGTERM"); } catch {}
+        killTimer = setTimeout(() => {
+          if (!entry.child.killed) {
+            try { entry.child.kill("SIGKILL"); } catch {}
+          }
+          finish();
         }, 1000);
+        killTimer.unref();
       }
     });
   }
 
   public async stopAll(): Promise<void> {
     const ids = Array.from(this.processes.keys());
-    await Promise.all(ids.map((id) => this.stopServerProcess(id)));
+    await Promise.allSettled(ids.map((id) => this.stopServerProcess(id)));
+    this.processes.clear();
   }
 }

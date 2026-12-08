@@ -57,7 +57,7 @@ npm run cli
 
 > **特性**：
 > 1. **Tab 键智能补全**：支持指令、工具名、客户端名、测试套件名的即时补全；
-> 2. **参数输入向导 (Schema Wizard)**：直接输入 `call revit2018__create_wall`，向导会根据其 JSON Schema 逐项提示坐标参数，告别手动转义 JSON 字符串；
+> 2. **参数输入向导 (Schema Wizard)**：直接输入 `call math_ops__add`，向导会根据其 JSON Schema 逐项提示参数，告别手动转义 JSON 字符串；
 > 3. **智能容错**：在控制台中无论是否带有 `node` 或脚本前缀，均能自动识别执行。
 
 ---

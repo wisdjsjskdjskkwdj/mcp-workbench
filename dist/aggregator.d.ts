@@ -33,6 +33,7 @@ export declare class McpAggregator {
     maxAutoRestarts: number;
     private readonly restartTimers;
     constructor(registry: WorkbenchRegistry, processPool: ProcessPool, openApiConnector?: OpenApiConnector, profileRouter?: ContextProfileRouter, policyGuard?: PolicyGuard, softwareBridge?: SoftwareBridge);
+    clearRestartTimer(serverId: string): void;
     clearAllRestartTimers(): void;
     connectAndDiscoverServer(config: DesiredServerConfig): Promise<ToolRecord[]>;
     private doConnectAndDiscover;

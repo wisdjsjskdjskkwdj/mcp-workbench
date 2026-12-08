@@ -40,6 +40,8 @@ export declare class HealthWatchdog extends EventEmitter {
     probeServer(serverId: string): Promise<boolean>;
     startWatchdog(intervalMs?: number): void;
     stopWatchdog(): void;
+    resetServer(serverId: string): void;
+    clearServer(serverId: string): void;
     getHealthStatus(serverId: string): ServerHealthStatus;
     getHealthSummary(): ServerHealthStatus[];
 }

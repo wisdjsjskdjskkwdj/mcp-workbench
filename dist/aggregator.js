@@ -55,6 +55,13 @@ export class McpAggregator {
             }
         });
     }
+    clearRestartTimer(serverId) {
+        const timer = this.restartTimers.get(serverId);
+        if (timer) {
+            clearTimeout(timer);
+            this.restartTimers.delete(serverId);
+        }
+    }
     clearAllRestartTimers() {
         for (const timer of this.restartTimers.values()) {
             clearTimeout(timer);

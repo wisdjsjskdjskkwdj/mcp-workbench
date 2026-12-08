@@ -68,7 +68,7 @@ export async function handleBridge(client, args) {
     const data = JSON.parse(resp.content[0].text);
     const bridges = data.bridges || [];
     if (bridges.length === 0) {
-      console.log(C.gray + "当前无活动的外部宿主软件网桥插件连接 (支持 Revit/Blender/AutoCAD 反向注册)。\n" + C.reset);
+      console.log(C.gray + "当前无活动的外部宿主软件网桥插件连接 (支持外部桌面软件反向注册)。\n" + C.reset);
     } else {
       console.log(C.green + `\n📋 已连接宿主软件插件 (${bridges.length} 个):\n` + C.reset);
       for (const b of bridges) {
