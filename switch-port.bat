@@ -1,6 +1,5 @@
 @echo off
-chcp 65001 >nul
-title MCP Workbench 临时端口切换与自愈工具
+title MCP Workbench Port Switcher
 cd /d "%~dp0"
 
 where node >nul 2>nul
