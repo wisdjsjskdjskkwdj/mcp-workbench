@@ -107,12 +107,16 @@ function uploadAsset(uploadUrlTemplate, filePath, token, proxyUrl) {
     "-H",
     `Content-Type: ${contentType}`,
     "--data-binary",
-    `@${filePath}`,
+    "@-",
     "-w",
     "\n%{http_code}",
     targetUrl,
   ];
-  const out = execFileSync("curl.exe", args, { encoding: "utf-8", maxBuffer: 16 * 1024 * 1024 });
+  const out = execFileSync("curl.exe", args, {
+    input: fs.readFileSync(filePath),
+    encoding: "utf-8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
   const idx = out.lastIndexOf("\n");
   const status = Number(out.slice(idx + 1).trim());
   const rawBody = out.slice(0, idx).trim();
