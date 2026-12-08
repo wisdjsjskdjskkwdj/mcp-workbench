@@ -8,6 +8,25 @@
 [![Status](https://img.shields.io/badge/Status-Stable%20Verified-blue.svg)]()
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-orange.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-lightgrey.svg)]()
+[![Release](https://img.shields.io/badge/Release-v0.3.0-brightgreen.svg)](https://github.com/wisdjsjskdjskkwdj/mcp-workbench/releases/tag/v0.3.0)
+
+---
+
+## 📌 最新更新说明 (v0.3.0)
+
+> 📦 **开箱即用压缩包下载**：前往 [Releases (v0.3.0)](https://github.com/wisdjsjskdjskkwdj/mcp-workbench/releases/tag/v0.3.0) 下载 Windows / macOS / Linux 全平台离线包与配套教学 PDF。
+
+- **修复网关退出与子进程关闭不完全问题**：
+  - `Daemon.stop()` 新增并发停机去重，自动清理子服务重连定时器与 `SoftwareBridge` 心跳，主动关闭浏览器 HTTP Keep-Alive / Idle 长连接防止 `server.close()` 挂起，并立即将审计日志刷盘。
+  - `ProcessPool.stopServerProcess()` 显式关闭 `readline` 与 stdio 管道句柄并完善进程树清理；`/admin/shutdown` 与 `/admin/restart` 增加 `unref()` 兜底退出保护。
+  - `scripts/stop-daemon.mjs` 升级为先请求 `/admin/shutdown` 优雅停机，再执行残留进程树与监听端口清理。
+- **优化客户端探测与挂载逻辑**：
+  - 修复 Google Antigravity 配置文件探测优先级（优先识别 `~/.gemini/config/mcp_config.json`，兼容旧版 `.gemini/antigravity/mcp_config.json`）。
+  - 增加磁盘真实挂载状态漂移校验、无 `.workbench.bak` 备份时的精准无损解绑、独占托管（`exclusive`）/ 并行共存（`side_by_side`）挂载模式切换，以及 L0 自动探测项移除隐藏与一键恢复。
+- **完善 Web 控制台交互与单项清除操作**：
+  - 受管服务矩阵新增单条服务 **`移除`** 按钮、状态筛选、搜索过滤与 **`清理非运行项`** 批量操作，并持久化记录服务启停状态（`enabled`）。
+  - 飞行记录仪与全量审计弹窗新增单条记录 **`清除`** 与 **`清空全部`**，待审批列表支持 **`全部拒绝`**，调试台增加工具关键词过滤与结果清除，所有高危操作统一采用原生 `<dialog>` 确认弹窗。
+- **修复 Windows 批处理编码与换行兼容**：统一 `.bat` 脚本为 `CRLF` 与纯 ASCII 写法，并通过 `.gitattributes` 固化跨平台换行策略。
 
 ---
 
