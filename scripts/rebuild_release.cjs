@@ -50,6 +50,8 @@ const commonFiles = [
   'package.json',
   'tsconfig.json',
   'README.md',
+  'LICENSE',
+  '.gitattributes',
   'workbench.json',
   'install-node.bat',
   'stop.bat',
@@ -199,10 +201,12 @@ for (const p of platforms) {
 }
 
 // Copy top-level PDF guide to F:\mcp_workbench
-const pdfSrc = path.resolve('MCP_Workbench_教学文档.pdf');
+const pdfSrc = fs.existsSync(path.resolve('docs', 'MCP_Workbench_教学文档.pdf'))
+  ? path.resolve('docs', 'MCP_Workbench_教学文档.pdf')
+  : path.resolve('MCP_Workbench_教学文档.pdf');
 if (fs.existsSync(pdfSrc)) {
   fs.copyFileSync(pdfSrc, path.join(targetDir, 'MCP_Workbench_教学文档.pdf'));
-  console.log('[OK] Copied top-level PDF guide to F:\\mcp_workbench\\MCP_Workbench_教学文档.pdf');
+  console.log('[OK] Copied PDF guide to F:\\mcp_workbench\\MCP_Workbench_教学文档.pdf');
 }
 
 // Clean up staging base
